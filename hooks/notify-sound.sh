@@ -3,12 +3,15 @@
 # answer or permission (the Notification event covers permission prompts and
 # idle "waiting for input" notices). Best-effort + cross-platform; never fails.
 
+# Windows sound to play under WSL (any file in C:\Windows\Media).
+WSL_SOUND='C:\Windows\Media\Windows Notify System Generic.wav'
+
 play_wsl() {
   command -v powershell.exe >/dev/null 2>&1 || return 1
-  # [console]::beep is synchronous, so the process won't exit before the tones
-  # finish. A rising 3-tone pattern reads as an alert rather than a single ding.
+  # PlaySync blocks until the clip ends, so the process won't exit early.
+  # ([console]::beep was dropped: its square-wave tones sounded harsh.)
   powershell.exe -NoProfile -Command \
-    "[console]::beep(880,250);[console]::beep(1175,250);[console]::beep(1568,400)" \
+    "(New-Object Media.SoundPlayer '$WSL_SOUND').PlaySync()" \
     >/dev/null 2>&1
 }
 
