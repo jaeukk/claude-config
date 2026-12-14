@@ -58,7 +58,8 @@ trace to the research record, and what reaches a journal or a referee cannot be 
   `grep -a -E '^! |undefined|multiply.defined' build/<main>.log` prints nothing. When `latexmk`
   fails without a TeX error, and before reporting any build, read `build/<main>.blg`: BibTeX
   reports its errors and warnings only there. Report every BibTeX warning with its entry key,
-  and overfull boxes in lines you wrote.
+  and overfull boxes in lines you wrote. `Warning--jnrlst (dependency: not reversed) set 1` comes
+  from the REVTeX style in every build and needs no report.
 
 ## Five rules for every stage
 
@@ -67,9 +68,12 @@ trace to the research record, and what reaches a journal or a referee cannot be 
    script, or the cited paper itself. Record the source in a TeX comment on the line above, with
    paths relative to the project folder and never absolute:
    `% src: note 2026-10-03, "Fit results"`, `% src: data 20_Data/sweep_phi2/fit.csv`,
-   `% src: code 30_Codes/estimate_eps_eff.py`. These comments are for the authors. A journal or
-   arXiv upload publishes the TeX source with its comments, so when a submission is being
-   prepared, remind the owner that they are still in the source.
+   `% src: code 30_Codes/estimate_eps_eff.py`. A file in your own scratch folder is not a source:
+   a number you compute for the paper needs its script in the project first
+   (`~/.claude/research-conventions.md`, "Research-code workflow"). These comments are for the
+   authors. arXiv publishes the TeX source with its comments, and a journal receives it:
+   `prepare-arxiv-submission` removes them from the arXiv package, and before a journal upload
+   remind the owner that they are still in the source.
 2. **What has no source stays visibly open.** Write `\textbf{[CHECK: what is missing]}` in the
    text, never a plausible value, citation or sentence. The marker needs no package and shows in
    the PDF. List every marker in your report. `grep -rn --include='*.tex' '\[CHECK' .` finds
