@@ -69,8 +69,8 @@ trace to the research record, and what reaches a journal or a referee cannot be 
    paths relative to the project folder and never absolute:
    `% src: note 2026-10-03, "Fit results"`, `% src: data 20_Data/sweep_phi2/fit.csv`,
    `% src: code 30_Codes/estimate_eps_eff.py`. A file in your own scratch folder is not a source:
-   a number you compute for the paper needs its script in the project first
-   (`~/.claude/research-conventions.md`, "Research-code workflow"). These comments are for the
+   a number you compute for the paper needs its script promoted and committed in the project
+   first (`~/.claude/research-conventions.md`, "Research-code workflow"). These comments are for the
    authors. arXiv publishes the TeX source with its comments, and a journal receives it:
    `prepare-arxiv-submission` removes them from the arXiv package, and before a journal upload
    remind the owner that they are still in the source.

@@ -65,7 +65,10 @@ Use `scripts/audit_arxiv_source.sh SOURCE_DIR [MAIN_TEX] [ENGINE]` for a read-on
 3. Remove generated files such as `.aux`, `.bbl`, `.blg`, `.fdb_latexmk`, `.fls`, `.log`, `.out`, `.pag`, `.synctex.gz`, and `.toc` from the source directory. One exception: a biblatex/Biber package keeps the `<main>.bbl` its validated build reads (the audit script lists every `.bbl` as generated; that one is not).
 4. Do not remove a PDF merely by extension; figures and supporting information may be required. Remove only a known generated main-document PDF when requested.
 5. Treat deletion as destructive: resolve explicit targets, avoid broad globs where practical, and state whether deletion was direct or recoverable.
-6. arXiv publishes the source with its comments. In each staged `.tex` file, never in the original manuscript, delete the `% src:` provenance comments that the `manuscript` skill writes: `sed -E -i '/^[[:space:]%]*%[[:space:]]*src:/d; s/([^\\])%[[:space:]]*src:.*$/\1%/' FILE.tex`. If `grep -n '\[CHECK' FILE.tex` prints anything, the paper still has an open item, even when the marker sits inside a comment: stop and report it. Then report how many other comment lines remain (`grep -c -E '^[[:space:]]*%' FILE.tex`) and ask whether to remove them all; `latexpand --keep-includes FILE.tex > NEW.tex` does that, including any identifiers kept as comments.
+6. arXiv publishes the source with its comments. Clean the staged TeX sources the authors wrote, never the original manuscript: the `.tex` files and any other file the build inputs as TeX (the `.fls` lists them), whatever its extension. For each such `FILE`, in this order:
+   - `grep -n '\[CHECK' FILE`: if it prints anything, the paper still has an open item, even when the marker sits inside a comment. Stop and report it.
+   - Delete the `% src:` provenance comments that the `manuscript` skill writes: `sed -E -i '/^[[:space:]%]*%[[:space:]]*src:/d; s/([^\\])%[[:space:]]*src:.*$/\1%/' FILE`.
+   - Report how many lines still carry a comment, whole-line or after text (`grep -c -E '(^|[^\\])%[[:space:]]*[^[:space:]]' FILE`), name any that hold author identifiers, and ask whether to remove them all. `latexpand --keep-includes FILE > NEW` does that, identifiers included, but it also cuts a literal `%` inside `verbatim` or a code listing: do not use it on a file that has one.
 7. Compile once more from a new temporary directory after cleanup, and confirm that `pdftotext -layout` gives the same text as before the comments were removed.
 
 ## Prepare arXiv metadata
@@ -93,6 +96,6 @@ Adjust the engine only after confirming arXiv supports it. Then verify:
 - Extracted first-page text begins with the article, not leaked preamble metadata.
 - No auxiliary files were created in the submission directory.
 - Every local file read by the build is included in the package.
-- No staged `.tex` file holds a `% src:` comment or a `[CHECK` marker.
+- No staged TeX source holds a `% src:` comment or a `[CHECK` marker: `grep -n -E '%[[:space:]]*src:|\[CHECK' FILE` prints nothing for each.
 
 Distinguish nonfatal layout/font warnings from errors, but disclose important publisher-class warnings. Lead the handoff with the completed outcome, files changed or removed, compiler used, page count, and any remaining warnings.
