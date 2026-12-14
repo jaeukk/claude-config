@@ -2,19 +2,52 @@
 
 The rules cited as "rule N" are the five rules in `SKILL.md`.
 
-## Before prose
+## Before prose: an outline that the record supports
 
-1. **The outline is the owner's.** Look for it in the request and in `<root>/40_Manuscript/`. For
-   a whole paper, or a section whose message the owner has not stated, propose an outline and get
-   it approved before writing prose: per section, one line per paragraph giving its message and
-   the figure or equation it rests on. For a subsection whose content the owner has already
-   specified, go to step 2. The story and the strength of each claim are not yours to choose.
-2. **Find the record for every outline line.** Look first in `<root>/20_Progress/`, then in the
+The outline is the owner's: the story and the strength of each claim are not yours to choose.
+Your part is to show, before any prose exists, which claims the record supports and which it does
+not.
+
+1. **Take the scope from the owner:** the paper's question, its message, and the sections wanted.
+   Look in the request and in `<root>/40_Manuscript/` for an outline the owner wrote or an
+   earlier session saved. An existing outline is the starting point: check its claims, do not
+   replace them. A saved one counts as approved only if it records the approval.
+2. **Read the record before proposing a claim.** Look first in `<root>/20_Progress/`, then in the
    dated notes it links to. Then search both dated-note folders for later notes on the same
    quantity: a note in `02_Confirmed/` is frozen, so its correction is a newer note, in
-   `01_NotConfirmed/` at first and in `02_Confirmed/` once validated (rule 4).
-   Read the note section itself, not a summary of it. A line with no record is a `[CHECK]` item:
-   raise it now, while it is still an outline line.
+   `01_NotConfirmed/` at first and in `02_Confirmed/` once validated (rule 4). Read the note
+   section itself, not a summary of it.
+3. **Write the outline as claims with their evidence.** Per section, one entry per paragraph,
+   with four parts:
+   - **Claim:** the one statement the paragraph must establish. A claim you propose is worded no
+     stronger than its source; where a claim of the owner's is stronger than its source, keep the
+     owner's wording and say so in the entry.
+   - **Evidence:** where the record holds it: the note's date and heading, and the data or code
+     pointer that note gives. These become the `% src:` comments (rule 1).
+   - **Rests on:** the figure, table or equation that will carry it in the paper.
+   - **Status:** `confirmed`; `unconfirmed` (rule 3); `disputed`, when notes disagree and none
+     says that it corrects the other, with both values and their dates (rule 4); or `no record`.
+
+   An entry that rests on the literature instead of the record (most of an Introduction) names
+   the papers as its evidence, taken from the owner or the `30_Literature/` notes and never from
+   recall, and has the status `literature`: it is checked against the papers when it is written
+   ("Statements about the literature" below).
+
+   A claim the owner wants that the record does not hold stays in the outline as `no record`:
+   do not drop it, and do not attach the nearest plausible source. Below the outline, list the
+   results the record holds that no entry uses: leaving one out is the owner's decision.
+4. **Save it and get it approved.** Save the outline as a new note in `<root>/40_Manuscript/`,
+   following `research-note` for the file name (no spaces or hyphens, at most four words) and for
+   links to dated notes (full vault path). Do not edit an outline the owner wrote: yours repeats
+   its claims with the evidence added. Show the outline to the owner, pointing out every entry
+   that is not `confirmed`, and write no prose until the owner approves it; then record the
+   approval and its date at the top of the note, so that a later session can tell. An entry that
+   is still `no record` or `disputed` when you write becomes a `[CHECK]` in the text (rule 2),
+   not a sentence.
+
+For a subsection whose content the owner has already specified, steps 2 and 3 still apply to its
+few entries, but give them in your reply instead of a saved note and do not wait for approval:
+raise every entry that is not `confirmed` before writing.
 
 ## Writing
 
@@ -60,8 +93,8 @@ last edit to either document.
 ## Before reporting
 
 1. Build clean (`SKILL.md`).
-2. Compare the draft with the outline: every outline line is present, and nothing is present that
-   the outline lacks.
+2. Compare the draft with the outline: every outline entry is present, and nothing is present
+   that the outline lacks.
 3. Every claim in the Abstract and Conclusions is found in Results, in the same strength.
 4. A value that appears more than once (abstract, text, table, caption) has the same digits and
    units everywhere: `grep` each one.
