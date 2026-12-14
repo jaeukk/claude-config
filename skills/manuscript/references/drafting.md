@@ -5,8 +5,6 @@ The rules cited as "rule N" are the five rules in `SKILL.md`.
 ## Before prose: an outline that the record supports
 
 The outline is the owner's: the story and the strength of each claim are not yours to choose.
-Your part is to show, before any prose exists, which claims the record supports and which it does
-not.
 
 1. **Take the scope from the owner:** the paper's question, its message, and the sections wanted.
    Look in the request and in `<root>/40_Manuscript/` for an outline the owner wrote or an
@@ -30,24 +28,27 @@ not.
 
    An entry that rests on the literature instead of the record (most of an Introduction) names
    the papers as its evidence, taken from the owner or the `30_Literature/` notes and never from
-   recall, and has the status `literature`: it is checked against the papers when it is written
-   ("Statements about the literature" below).
+   recall, and has the status `literature`. Where it says what a particular paper showed, open
+   that paper now ("Statements about the literature" below): if the paper does not support the
+   claim, or could not be opened, the status is `no record`.
 
    A claim the owner wants that the record does not hold stays in the outline as `no record`:
    do not drop it, and do not attach the nearest plausible source. Below the outline, list the
-   results the record holds that no entry uses: leaving one out is the owner's decision.
-4. **Save it and get it approved.** Save the outline as a new note in `<root>/40_Manuscript/`,
-   following `research-note` for the file name (no spaces or hyphens, at most four words) and for
-   links to dated notes (full vault path). Do not edit an outline the owner wrote: yours repeats
-   its claims with the evidence added. Show the outline to the owner, pointing out every entry
-   that is not `confirmed`, and write no prose until the owner approves it; then record the
-   approval and its date at the top of the note, so that a later session can tell. An entry that
-   is still `no record` or `disputed` when you write becomes a `[CHECK]` in the text (rule 2),
-   not a sentence.
+   results found in step 2 that bear on these sections and that no entry uses: leaving one out
+   is the owner's decision.
+4. **Save it and get it approved.** An approved outline whose entries step 2 left unchanged
+   needs neither. Otherwise save the outline as a note in `<root>/40_Manuscript/`, following
+   `research-note` for the file name (no spaces or hyphens, at most four words) and for links to
+   dated notes (full vault path). Update a note that an earlier session saved, but never edit an
+   outline the owner wrote: yours repeats its claims with the evidence added. Show the outline
+   to the owner, pointing out every entry that is `unconfirmed`, `disputed` or `no record`, and
+   write no prose until the owner approves it; then record the approval and its date at the top
+   of the note, so that a later session can tell. An entry that is still `no record` or
+   `disputed` when you write becomes a `[CHECK]` in the text (rule 2), not a sentence.
 
 For a subsection whose content the owner has already specified, steps 2 and 3 still apply to its
-few entries, but give them in your reply instead of a saved note and do not wait for approval:
-raise every entry that is not `confirmed` before writing.
+few entries, but give them in your reply instead of a saved note. Go on without waiting only if
+every entry is `confirmed` or `literature`; otherwise wait for the owner's answer.
 
 ## Writing
 
