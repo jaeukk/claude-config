@@ -28,28 +28,31 @@ The outline is the owner's: the story and the strength of each claim are not you
 
    An entry that rests on the literature instead of the record (most of an Introduction) names
    the papers as its evidence, taken from the owner or the `30_Literature/` notes and never from
-   recall, and has the status `literature`. Where it says what a particular paper showed, open
-   that paper now ("Statements about the literature" below): if the paper does not support the
-   claim, or could not be opened, the status is `no record`.
+   recall. Open the papers now for any claim about what the literature shows ("Statements about
+   the literature" below): the status is `literature` when they support the claim, and
+   `no record` when they do not or could not be opened. A list of the "see, e.g." kind needs no
+   opening.
 
    A claim the owner wants that the record does not hold stays in the outline as `no record`:
    do not drop it, and do not attach the nearest plausible source. Below the outline, list the
    results found in step 2 that bear on these sections and that no entry uses: leaving one out
    is the owner's decision.
-4. **Save it and get it approved.** An approved outline whose entries are the same after steps 2
-   and 3 needs no new save and no new approval. Otherwise save the outline as a note in
-   `<root>/40_Manuscript/`, following `research-note` for the file name (no spaces or hyphens, at
-   most four words) and for links to dated notes (full vault path). Update a note that an earlier
-   session saved, removing its approval record, but never edit an outline the owner wrote: yours
-   repeats its claims with the evidence added. Show the outline to the owner, pointing out every
-   entry that is `unconfirmed`, `disputed` or `no record`, or whose claim is stronger than its
-   source, and write no prose until the owner approves it; then record the approval and its date
-   at the top of the note, so that a later session can tell. An entry that is still `no record`
-   or `disputed` when you write becomes a `[CHECK]` in the text (rule 2), not a sentence.
+4. **Save it and get it approved.** An approved outline whose entries and list of unused results
+   are the same after steps 2 and 3 needs no new save and no new approval. Otherwise save the
+   outline as a note in `<root>/40_Manuscript/`, following `research-note` for the file name (no
+   spaces or hyphens, at most four words) and for links to dated notes (full vault path). Update
+   a note that an earlier session saved, removing its approval record, but never edit an outline
+   the owner wrote: yours repeats its claims with the evidence added. Show the outline to the
+   owner, pointing out every entry that is `unconfirmed`, `disputed` or `no record`, or whose
+   claim is stronger than its source, and write no prose until the owner approves it; then record
+   the approval and its date at the top of the note, so that a later session can tell. An entry
+   that is still `no record` or `disputed` when you write becomes a `[CHECK]` in the text
+   (rule 2), not a sentence.
 
 For a subsection whose content the owner has already specified, steps 2 and 3 still apply to its
 few entries, but give them in your reply instead of a saved note. Go on without waiting only if
-every entry is `confirmed` or `literature`; otherwise wait for the owner's answer.
+every entry is `confirmed` or `literature` and no claim is stronger than its source; otherwise
+wait for the owner's answer.
 
 ## Writing
 
