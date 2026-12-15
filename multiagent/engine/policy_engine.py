@@ -71,6 +71,10 @@ CODE_SUFFIXES = {
 #: Engine-generated dispatch identifier. Nothing outside the engine can produce one, which
 #: is what keeps a flag, a brief field, or a worker's own output from steering a state path.
 DISPATCH_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
+#: A task ID, which is also the name of the task's folder.
+TASK_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]*")
+#: Statuses after which the engine never writes a task folder again.
+TERMINAL_STATUSES = frozenset({"complete", "failed", "cancelled"})
 #: The engine state layouts written so far, keyed by kind. A kind that is absent is refused
 #: rather than created, so the set of engine-owned destinations stays enumerable.
 STATE_DIRECTORIES: dict[str, tuple[str, ...]] = {"outputs": ("outputs",), "writes": ("writes",)}
@@ -465,7 +469,7 @@ def validate_task(bundle: PolicyBundle, task: dict[str, Any]) -> tuple[list[str]
         return errors, warnings
     if task["schema_version"] != 1:
         errors.append("unsupported task schema version")
-    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", str(task["task_id"])):
+    if not TASK_ID_PATTERN.fullmatch(str(task["task_id"])):
         errors.append("task_id must use lowercase letters, digits, dots, underscores, or hyphens")
     if task.get("status") not in {"pending", "active", "verifying", "complete", "failed", "blocked", "cancelled"}:
         errors.append("invalid task status")
@@ -3416,6 +3420,175 @@ def _print_cost_report(report: dict[str, Any]) -> None:
           f"{totals['external']:>8}   ({report['files']} event files)")
 
 
+def _purge_verdict(task_dir: Path, active_task: str | None) -> tuple[str | None, str]:
+    """Why ``task_dir`` must be kept, as ``(reason, status)``; ``reason`` is ``None`` when its
+    contract allows a purge. Whatever cannot be proven to be a finished engine task is kept.
+    """
+    if task_dir.is_symlink():
+        return "a link, not a folder", ""
+    if not TASK_ID_PATTERN.fullmatch(task_dir.name):
+        return "name is not a task ID", ""
+    contract = task_dir / "task.yaml"
+    if contract.is_symlink() or not contract.is_file():
+        return "no task.yaml", ""
+    try:
+        task = load_document(contract)
+    except (OSError, ValueError):
+        return "task.yaml is not readable JSON", ""
+    if task.get("task_id") != task_dir.name:
+        return "task_id does not match the folder name", ""
+    status = str(task.get("status"))
+    if status not in TERMINAL_STATUSES:
+        return f"status {status}", status
+    if task_dir.name == active_task:
+        return "named by .active-task", status
+    lease = task_dir / "lease.json"
+    if lease.is_symlink() or lease.exists():
+        return "holds a lease", status
+    return None, status
+
+
+def _tree_stat(folder: Path) -> tuple[float, int]:
+    """Newest modification time [s since the epoch] and total size [bytes] of a folder and
+    everything in it. Links are measured, never followed; an unreadable entry raises ``OSError``.
+    """
+    def fail(error: OSError) -> None:
+        raise error
+
+    newest, size = folder.lstat().st_mtime, 0
+    for parent, folders, files in os.walk(folder, onerror=fail):
+        for name in folders:
+            newest = max(newest, (Path(parent) / name).lstat().st_mtime)
+        for name in files:
+            info = (Path(parent) / name).lstat()
+            newest = max(newest, info.st_mtime)
+            size += info.st_size
+    return newest, size
+
+
+def _remove_task_folder(task_dir: Path) -> None:
+    """Delete one task folder, its contract last.
+
+    A run that is interrupted or fails while deleting the contents therefore leaves a folder
+    that still holds ``task.yaml`` and so is still recognized as this task. The partial deletion
+    counts as a modification, so that remainder is kept until it has been idle again, then
+    purged. A failure after the contract is gone leaves an empty folder, which later runs keep
+    and count as ``no task.yaml``. Links inside the folder are unlinked, never followed.
+    """
+    contract = task_dir / "task.yaml"
+    for entry in sorted(task_dir.iterdir()):
+        if entry == contract:
+            continue
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+    contract.unlink()
+    task_dir.rmdir()
+
+
+def purge_tasks(roots: list[Path], older_than_days: int = 60, delete: bool = False) -> dict[str, Any]:
+    """List, and with ``delete`` remove, finished task folders that have sat idle.
+
+    A folder qualifies only when all of this holds: it is a plain folder directly under a tasks
+    root and named like a task ID; its ``task.yaml`` is JSON, carries that same ``task_id`` and a
+    terminal status (``complete``, ``failed`` or ``cancelled``); it is not the task named by the
+    root's ``.active-task`` and holds no ``lease.json``; and nothing inside it was modified
+    during the last ``older_than_days`` days. Every other folder is kept and counted by reason.
+
+    Purging removes the task's ``events.ndjson``, so ``cost-report`` no longer counts it, and its
+    write baselines, so ``restore-write`` no longer works for it. A task that is reactivated
+    between the listing and the deletion is not protected: this is a maintenance command for one
+    cooperating user.
+
+    Parameters
+    ----------
+    roots : list of Path
+        Tasks folders to scan. Each task is a direct child of one of them.
+    older_than_days : int
+        Minimum idle time [days], counted from the newest modification time inside the folder.
+    delete : bool
+        Remove the qualifying folders. The default only lists them.
+
+    Returns
+    -------
+    dict
+        ``eligible`` holds one row per qualifying folder (``task``, ``status``, ``idle_days``,
+        ``bytes``, and ``deleted`` when ``delete`` is set); ``kept`` maps a reason to a count;
+        ``errors`` lists the folders a deletion failed on; ``bytes`` is the size of ``eligible``.
+
+    Raises
+    ------
+    ValueError
+        If ``older_than_days`` is less than 1 or a root is not a folder.
+    """
+    if older_than_days < 1:
+        raise ValueError(f"--older-than must be at least 1 day; got {older_than_days}")
+    now = time.time()
+    eligible: list[dict[str, Any]] = []
+    kept: dict[str, int] = {}
+    errors: list[dict[str, str]] = []
+    seen: set[Path] = set()
+    scans: list[tuple[Path, str | None]] = []
+    for given in roots:  # every root is checked before anything is deleted under any of them
+        root = Path(given).expanduser().resolve()
+        if not root.is_dir():
+            raise ValueError(f"tasks root is not a folder: {given}")
+        pointer = root / ".active-task"
+        try:
+            active = pointer.read_text(encoding="utf-8").strip() if pointer.is_file() else None
+        except (OSError, UnicodeDecodeError):
+            raise ValueError(f"cannot read {pointer}; nothing was purged") from None
+        scans.append((root, active))
+    for root, active in scans:
+        for task_dir in sorted(root.iterdir()):
+            if task_dir in seen or not (task_dir.is_dir() or task_dir.is_symlink()):
+                continue  # a root given twice, or a loose file such as .active-task
+            seen.add(task_dir)
+            reason, status = _purge_verdict(task_dir, active)
+            if reason is None:
+                try:
+                    newest, size = _tree_stat(task_dir)
+                except OSError:
+                    reason = "unreadable"
+                else:
+                    if now - newest < older_than_days * 86400:
+                        reason = f"idle under {older_than_days} days"
+            if reason is not None:
+                kept[reason] = kept.get(reason, 0) + 1
+                continue
+            row: dict[str, Any] = {"task": str(task_dir), "status": status,
+                                   "idle_days": int((now - newest) // 86400), "bytes": size}
+            if delete:
+                try:
+                    _remove_task_folder(task_dir)
+                    row["deleted"] = True
+                except OSError as error:
+                    row["deleted"] = False
+                    errors.append({"task": str(task_dir), "error": str(error)})
+            eligible.append(row)
+    return {"older_than_days": older_than_days, "delete": delete, "eligible": eligible,
+            "kept": kept, "errors": errors, "bytes": sum(row["bytes"] for row in eligible)}
+
+
+def _print_purge_report(report: dict[str, Any]) -> None:
+    """Print a ``purge_tasks`` report as text: the qualifying folders, then what was kept."""
+    rows = report["eligible"]
+    done = sum(1 for row in rows if row.get("deleted"))
+    lead = f"deleted {done} of {len(rows)}" if report["delete"] else f"would delete {len(rows)}"
+    print(f"purge-tasks: {lead} finished task folder(s) idle for {report['older_than_days']}+ days "
+          f"({report['bytes'] / 1e6:.1f} MB)")
+    for row in rows:
+        failed = "  NOT DELETED" if row.get("deleted") is False else ""
+        print(f"  {row['idle_days']:>4} d {row['bytes'] / 1e6:>8.1f} MB  {row['status']:9}  {row['task']}{failed}")
+    if report["kept"]:
+        print("kept: " + "; ".join(f"{count} {reason}" for reason, count in sorted(report["kept"].items())))
+    for error in report["errors"]:
+        print(f"error: {error['task']}: {error['error']}", file=sys.stderr)
+    if rows and not report["delete"]:
+        print("Nothing was deleted. Run again with --delete to remove these folders.")
+
+
 def _rewrite_contract_status(contract_path: Path, status: str, clear_role: bool = True) -> None:
     """Set a contract's ``status`` (and, by default, clear ``current_role``), reloading it and
     replacing it atomically through an exclusively created temporary file. A linked contract is
@@ -3881,6 +4054,20 @@ def main(argv: list[str] | None = None) -> int:
     )
     report_parser.add_argument("--since", help="ISO date, e.g. 2026-09-30")
     report_parser.add_argument("--json", action="store_true")
+    purge_parser = subparsers.add_parser("purge-tasks", allow_abbrev=False)
+    purge_parser.add_argument(
+        "--tasks-root", type=Path, action="append",
+        help="a tasks folder to scan (repeatable; default: this installation's tasks/)",
+    )
+    purge_parser.add_argument(
+        "--older-than", type=int, default=60, metavar="DAYS",
+        help="minimum days since anything in the folder changed (default: 60)",
+    )
+    purge_parser.add_argument(
+        "--delete", action="store_true",
+        help="delete the listed folders; without it the command only lists them",
+    )
+    purge_parser.add_argument("--json", action="store_true")
     produce_parser = subparsers.add_parser("produce", allow_abbrev=False)
     produce_parser.add_argument("--target-repo", type=Path, required=True)
     produce_parser.add_argument("--brief", type=Path, required=True)
@@ -4008,6 +4195,16 @@ def main(argv: list[str] | None = None) -> int:
         else:
             _print_cost_report(report)
         return 0
+    if args.command == "purge-tasks":
+        try:
+            report = purge_tasks(args.tasks_root or [args.root / "tasks"], args.older_than, args.delete)
+        except ValueError as error:
+            return _print_decision(Decision(False, str(error)))
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            _print_purge_report(report)
+        return 2 if report["errors"] else 0
     if args.command == "produce":
         return produce(
             bundle, args.target_repo, args.brief.resolve(), write=args.write, out=args.out,

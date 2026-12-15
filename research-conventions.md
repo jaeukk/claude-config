@@ -86,6 +86,43 @@ finding as fix, defer or reject-with-reason, since not every finding earns a re-
 when a finding hits new machinery, first ask whether the machinery should exist at all:
 deletion converges, added mechanism does not.
 
+# Agent sessions — where to open, how to name, how to find
+
+Adopted 2026-12-15, after the same search for one session (the group wiki work) had been needed
+three times. The user manual is `_WORKSPACE/30_Reports/Session_Tracking_Manual.html`, beside the vault.
+
+- **Open a session in the folder that owns the task's files:** a project root
+  (`~/10_Projects/<status>/<project>`), the vault (`~/20_Notes`, always through that link, which
+  resolves to the one spelling under which the vault's agent memory is stored), an Orca worktree
+  root, or `~` for agent configuration and general questions. Never a project subfolder; add a
+  second root with `--add-dir`. The launch folder decides which project instructions and agent
+  memory load, and `claude -r <name>` finds a session only from the folder it started in.
+- **Session names** are `[date_]project[_task-ID][_focus]`: `_` separates the items and `-` joins
+  the words inside one item, in lowercase. The task ID is the task line's block ID copied exactly
+  without the `^` (or the multiagent `task_id`), so a plain-text search leads from a task to its
+  sessions and back. Examples: `plasmon_innocore-talk-rehearse_figure-draft`,
+  `multi-stealthy_nt65_phi2-sweep`, `agent_session-management`. A project folder with an
+  underscore is written with a hyphen (`Contact_Sensor` becomes `contact-sensor`). An agent cannot
+  rename its own session: in an interactive session whose work maps to a task and whose name does
+  not follow this form, suggest the name once, as a `/rename <name>` line the user can paste. agy
+  has no names: start its first prompt with `[<task-ID>]`.
+- **Write nothing into a task line for session tracking.** The vault's task tracking finds a task
+  by the block ID at the end of its line and copies the task text into daily-note mirrors, so a
+  changed line can orphan them. Next steps stay where they already go: `# Next Steps` in the
+  research note, `resume_here` in a task contract.
+- **Track only the sessions the user typed into.** Dispatched runs (Codex audits, team workers,
+  `agy -p`) are not sessions to find: their outputs and events stay in `tasks/<id>/`.
+- **Finding a session:** the `session-finder` agent (`claude --agent session-finder "<words>"`, or
+  ask for it from any session) searches the vault's task files and each tool's own index:
+  `~/.claude/history.jsonl` (every prompt with its folder and session ID; it outlives the
+  transcripts), `~/.codex/session_index.jsonl` and `~/.codex/history.jsonl`, and agy's
+  `conversation_summaries.db`. Built in: Ctrl+A in the `/resume` picker, `claude -r <session ID>`
+  from any folder, `codex resume --all`, `agy conversations list`.
+- **Lifetimes.** Claude transcripts are deleted after 60 days (`cleanupPeriodDays`). Finished
+  multiagent task folders are purged after 60 idle days with the engine's `purge-tasks` (it only
+  lists until `--delete` is passed), and agy conversations with `agy conversations clean
+  --older-than 60d`. Whatever must last goes into a note or the repository first.
+
 # Research notes — Obsidian vault folder convention
 
 **Before writing or editing anything under `10_ResearchNotes/` or `30_Literature/`, or a

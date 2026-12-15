@@ -6,6 +6,11 @@
 ## [Unreleased]
 
 ### Added
+- `purge-tasks`: lists, and with `--delete` removes, finished task folders (`complete`, `failed`,
+  `cancelled`) that have been idle for `--older-than` days (default 60). A folder is kept unless
+  its JSON contract proves a terminal status under the folder's own `task_id`; a leased task, the
+  active task and a linked folder are always kept. The contract is deleted last, so a run that
+  fails while deleting a folder's contents leaves a folder a later run still recognizes.
 - `engine/adapters/codex_pretool.py`: the Claude hook's rules on Codex through its `PreToolUse` hook
   (shell, `apply_patch` per file, `spawn_agent` as family `codex`), for sessions inside `multiagent/`
   while a task is active. The Claude hook's decision is now a shared `evaluate()`.

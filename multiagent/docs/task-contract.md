@@ -72,6 +72,9 @@ Old contracts carrying them are accepted and ignored.
    enforces.
 8. Synthesize once, release the lease (this also clears `tasks/.active-task` when it names the
    task), and mark the task complete.
+9. The folder is then disposable. `purge-tasks` deletes finished folders (`complete`, `failed`,
+   `cancelled`) that have been idle for 60 days, so whatever must outlive the task belongs in
+   `target_repo` or a note before the task is marked complete.
 
 A host may conduct only when its backend is a `conductor` binding candidate and its
 `conductor_adapters` entry declares `dispatch_hosts` reaching an independent critic and verifier
