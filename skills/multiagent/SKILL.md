@@ -113,7 +113,7 @@ Backends are named `<family>-<tier>`. A tier is a routing role, not an effort le
 |---|---|---|---|---|---|
 | ceiling | critic | Fable 5.2, high | Astra, medium | `gemini-4-carbon-high` | — |
 | frontier | conductor | Opus 5.5, high (session assertion) | Astra, medium | `gemini-4-neon-high` | — |
-| core | implementer | Opus 5.5, high | GPT-6.1 Sol, high | `gemini-4-neon-high` | `claude-core-team` |
+| core | implementer | Opus 5.5, high | GPT-6.2 Sol, high | `gemini-4-neon-high` | `claude-core-team` |
 | mid | verifier | Sonnet 5.5, medium | GPT-6.1 Terra, medium | `gemini-4-hydrogen-medium` | `claude-mid-team` |
 | fast | bulk_worker, runner | Haiku 5.5, low | GPT-6.1 Terra, low | `gemini-4-hydrogen-low` | `claude-fast-team` |
 
@@ -148,7 +148,7 @@ once, never in write mode. During a Codex outage, pass `--required-family claude
 not from the binding; the hook checks only that a compatible binding exists. Keep the frontmatter
 in sync, and never report the resolved backend as the model that ran unless the frontmatter says
 so. The table names model families; the exact IDs each backend runs are pinned in
-`policy/backends.yaml` (Codex today: `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`), and a
+`policy/backends.yaml` (Codex today: `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`), and a
 conductor's own model is whatever its session runs. Moving a tier to a newer model is a routing
 decision with recorded evidence (`_shared/capability-profile.md`;
 `references/model-refresh-2026-09-27.md`), not something to infer from a vendor catalog.

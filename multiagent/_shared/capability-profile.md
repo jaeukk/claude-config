@@ -154,3 +154,28 @@
 - **2026-11-15 (2nd)**: the `runner` order stays `codex-fast` first, and OPEN_ITEMS A18 (named in
   the entry above) is closed without a re-measurement: the order rests on capability, not price
   (design-basis D19).
+
+- **2026-12-15**: the Codex ceiling and frontier (`codex-ceiling`, `codex-frontier`) move from
+  `gpt-6-astra` to `gpt-6.3-astra` (released 2026-12-11), effort stays medium; `codex-core`
+  (implementer) moves from `gpt-6.1-sol` to `gpt-6.2-sol`, effort stays high. Nothing else moves:
+  `gpt-6.1-terra` is still the newest Terra, and neither Anthropic nor Google lists a model newer
+  than the current pins. Evidence: vendor pages, self-reported, no local benchmark
+  (https://openai.com/index/introducing-gpt-6-3-astra/,
+  https://openai.com/index/introducing-gpt-6-2-astra-sol,
+  https://developers.openai.com/api/docs/models).
+  Astra: the price falls from $10/$50 to $8/$40 per MTok (cached input $1 to $0.40). The 6.3
+  announcement has no row against an earlier Astra, so the case is a chain: 6.2 over 6 (Agents'
+  Last Exam +5.2 points at under a third of the cost; GDPval v2 +6.2 points with 22% fewer output
+  tokens), then 6.3 over 6.2 (served 25% faster, three times the plan usage allowance, same
+  price). Against the Claude pins, at an effort the table does not state: Terminal-Bench 4.1
+  67.3% (Fable 5.2 and Opus 5.5 both 65.8%), FrontierCode-AA 2.0 48.4% (Fable 5.2 48.8%). No row
+  measures review, which is the critic's job. The announcement admits that 6.3 was "more likely
+  to continue past warnings or take actions beyond what the user had asked" in some evaluations;
+  a dispatched Codex worker runs in a read-only OS sandbox, so that exposure is to Codex
+  conductor sessions, not to critics.
+  Sol: same price ($2/$10). One row against 6.1 Sol: GDPval v2 +5.3 points, effort not stated.
+  FrontierCode 2.0 is within 0.5 points of 6.2 Astra at about one-fifth the cost, both at max,
+  and the Codex documentation recommends 6.2 Sol for everyday coding.
+  Live check: both IDs ran through `codex exec` with the dispatcher's arguments on this ChatGPT
+  sign-in (CLI 0.177.4), and the account's model list offers both. The CLI header echoes the
+  requested model, so this shows the account accepts the IDs, not which weights answered.

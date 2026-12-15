@@ -118,7 +118,7 @@
     "codex-ceiling": {
       "host": "codex",
       "family": "codex",
-      "model": "gpt-6-astra",
+      "model": "gpt-6.3-astra",
       "capabilities": [
         "planning",
         "routing",
@@ -134,7 +134,7 @@
     "codex-frontier": {
       "host": "codex",
       "family": "codex",
-      "model": "gpt-6-astra",
+      "model": "gpt-6.3-astra",
       "capabilities": [
         "planning",
         "routing",
@@ -146,12 +146,12 @@
       "writes_mediated": false,
       "write_mode": "host-approval",
       "supports_subagents": true,
-      "note": "Astra was verified working 2026-09-05 on this ChatGPT-account auth. Model IDs are explicit: gpt-6-astra and gpt-6.1-sol; the Terra backends use gpt-6.1-terra. Model IDs refreshed 2026-10-29 from https://developers.openai.com/api/docs/models; no new account execution probe was run. Do not infer IDs from another tier's version. The historical probe returned the same generic refusal for unknown IDs; a refusal alone does not confirm model identity or account availability."
+      "note": "Model IDs are explicit: gpt-6.3-astra and gpt-6.2-sol; the Terra backends use gpt-6.1-terra. Model IDs refreshed 2026-12-15 from https://developers.openai.com/api/docs/models; both new IDs ran through codex exec with the dispatcher's arguments on this ChatGPT-account auth that day (CLI 0.177.4). Do not infer IDs from another tier's version. The historical probe returned the same generic refusal for unknown IDs; a refusal alone does not confirm model identity or account availability."
     },
     "codex-core": {
       "host": "codex",
       "family": "codex",
-      "model": "gpt-6.1-sol",
+      "model": "gpt-6.2-sol",
       "capabilities": [
         "implementation",
         "review",
