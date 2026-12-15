@@ -7,7 +7,7 @@ Usage: simupdate.py [run] [--project NAME | --root DIR | --all] [--dry-run] [--n
        simupdate.py register KEY [scope]
        simupdate.py --selftest
 
-run       Reconcile <root>/20_Progress/SimulationRegistry.md with every tracker block; poll
+run       Reconcile <root>/12_Progress/SimulationRegistry.md with every tracker block; poll
           unverified jobs (simtrack.py); run each tracker's declared outputs/logs checks on its file
           endpoint; where every gate is mechanical and passes, write `verified`, a verified_success
           closure, and move the registry row; list everything that needs judgment.
@@ -36,7 +36,7 @@ import simtrack as st
 
 FILE_HOST = {"nurion": "nurion-dm", "neuron": "neuron-dm", "della": "della"}  # outputs/logs endpoint
 MECHANICAL = {"outputs", "logs", "reject_regex"}  # verify keys this script checks; others need judgment
-REGISTRY = "20_Progress/SimulationRegistry.md"
+REGISTRY = "12_Progress/SimulationRegistry.md"
 WIKI = re.compile(r"\[\[([^\]|\\]+?)(?:\\?\|[^\]]*)?\]\]")
 RAW_ID = re.compile(r"""^\s*["']?(?:id|tracker_id)["']?\s*:\s*["']?([^"'\n#]+?)["']?\s*$""", re.M)
 SEPARATOR = re.compile(r"\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?")
@@ -388,7 +388,7 @@ def _archived(root: Path, d: dict, j: dict) -> tuple[str | None, str]:
     query, ok_rc = {"pbs": ("qstat -xf ", (0, 153)), "slurm": ("sacct ", (0,))}[sched]  # 153: some IDs unknown
     pat = re.compile(r"^- `([^`]+\.json)`: \S+ (\S+); IDs ([^;]*);.*stdout SHA-256 `([0-9a-f]{64})`")
     latest = None
-    for idx in sorted((root / "20_Progress").glob("SimulationEvidence_*.md")):
+    for idx in sorted((root / "12_Progress").glob("SimulationEvidence_*.md")):
         for line in st._read(idx).splitlines():
             m = pat.match(line)
             if not m or m.group(2) != {"pbs": "qstat", "slurm": "sacct"}.get(sched) or jid not in [
@@ -414,7 +414,7 @@ def _archived(root: Path, d: dict, j: dict) -> tuple[str | None, str]:
             if o is not None and o.result == "FOUND":
                 latest = (m.group(1), _sched_gate(o, sched))
     if latest is None:
-        return None, "no indexed capture under 20_Progress/sim-evidence/ holds a record for it"
+        return None, "no indexed capture under 12_Progress/sim-evidence/ holds a record for it"
     return (latest[0], "") if latest[1] == "PASS" else (None, f"latest archived record ({latest[0]}) is {latest[1]}")
 
 
@@ -711,7 +711,7 @@ def selftest() -> None:
     tmp = Path(tempfile.mkdtemp())
     root = tmp / "V/10_Projects/10_Active/P"
     nc, cf = root / "10_ResearchNotes/01_NotConfirmed", root / "10_ResearchNotes/02_Confirmed"
-    prog = root / "20_Progress"
+    prog = root / "12_Progress"
     for p in (nc, cf, prog):
         p.mkdir(parents=True)
     w = tmp / "work"
@@ -875,7 +875,7 @@ def selftest() -> None:
             f.write_text(m)
         out, rc = process(root, False, True, only="t-arch", ack=Ack(checks="no rerun; outputs ours", archived=True))
         ar = {b.key: b.data for b in st.scan(root, None)[0] if not b.error}["t-arch"]
-        assert ar["jobs"][0]["verified"].startswith("archived:20_Progress/sim-evidence/"), (out, ar["jobs"][0])
+        assert ar["jobs"][0]["verified"].startswith("archived:12_Progress/sim-evidence/"), (out, ar["jobs"][0])
 
         out, rc = process(root, False, True, only="t-ledger", ack=Ack(checks="ok"))
         assert rc == 1, "ledger closed without --ledger-checked"

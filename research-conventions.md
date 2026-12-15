@@ -145,7 +145,7 @@ Under every `<root>`:
   When inserting into an existing note, **do not** add new YAML frontmatter or a
   top-level `#` heading — use `##`/`###` subheadings and LaTeX math
   (`$inline$` / `$$display$$`).
-- `20_Progress/` — compiled / progress notes
+- `12_Progress/` — literature syntheses and intermediate results organized by research question. Keep meeting slides, reports, and supporting materials in the paired code project’s `15_MeetingReports/`
 - `30_Literature/` — literature-search results
 - `40_Manuscript/` — manuscript-related notes
 - `ResearchPlan.md` — the project's task list (Pomodoro timer, daily-note Objectives): one

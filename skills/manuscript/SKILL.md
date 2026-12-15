@@ -20,7 +20,7 @@ trace to the research record, and what reaches a journal or a referee cannot be 
 - **Research record (vault):** run `python3 ~/.claude/skills/research-note/scripts/find_root.py`
   in the paper's folder; it prints `<root>`. If it exits 1 it lists the candidates: ask, then
   rerun with `--project <name>`. The vault folder can be named differently from the code folder
-  (`Plasmonic` for `Plasmon`). Under `<root>`: `20_Progress/` (results organized for
+  (`Plasmonic` for `Plasmon`). Under `<root>`: `12_Progress/` (results organized for
   publication), `10_ResearchNotes/02_Confirmed/` and `01_NotConfirmed/` (dated notes),
   `30_Literature/`, and `40_Manuscript/` (outlines, and the owner's notes on referee comments).
 - **Data and figure scripts:** `20_Data/`, `25_Figs/`, `30_Codes/` of the same project.

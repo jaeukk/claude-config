@@ -42,9 +42,9 @@ This is the contract it implements; change the script, then this list, never one
   every launch identity field, carry timezone-aware ordered timestamps, and have an integer
   `exit_code`; it then gives `EXITED` with that exit. Anything less gives `UNKNOWN` with state kept.
 - **Evidence.** Raw stdout/stderr and a metadata JSON (exact command, IDs, exit status, local and
-  endpoint timestamps, SHA-256 of raw bytes) go in `<root>/20_Progress/sim-evidence/<date>/` without
+  endpoint timestamps, SHA-256 of raw bytes) go in `<root>/12_Progress/sim-evidence/<date>/` without
   ever overwriting an earlier capture, and each capture is appended to
-  `<root>/20_Progress/SimulationEvidence_<date>.md` as soon as it is saved.
+  `<root>/12_Progress/SimulationEvidence_<date>.md` as soon as it is saved.
 - **Writeback.** Only blocks in `01_NotConfirmed/`; `02_Confirmed/` blocks get a proposed change in the
   report. Each observed job gets `last_query: {at, source, result, evidence}`; the block gets
   `last_polled` (real time with offset, only after an actual observation) and `last_poll_evidence`

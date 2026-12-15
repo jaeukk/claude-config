@@ -77,7 +77,7 @@ Define a generating function ($f(x,y) = [1+\cos K(x^2+y^2)]/2$, level cut at $1/
 
 **`<root>/ResearchPlan.md` is a task list, not a plan document** (owner's rule, 2026-10-25). It holds the project's `#task` lines (syntax: the ResearchPlan template header); the Pomodoro picker reads them and the note's `# Objectives` block mirrors them through dataviewjs.
 - One task per line, concise but descriptive: the action and its object in words a reader without this session understands, plus dates, the 🍅 field, `^id`, and a link to where its details live. A section may open with one or two sentences stating its question.
-- Nothing else goes there: no protocols, parameter tables, run settings, paths, job IDs, status reports, results, or dated decision logs. What ran, was decided, or was found goes in the day's note; a standing protocol or design in a `20_Progress/` note; executable settings in the code-side README or recipe. Link it from the task line.
+- Nothing else goes there: no protocols, parameter tables, run settings, paths, job IDs, status reports, results, or dated decision logs. What ran, was decided, or was found goes in the day's note; a standing protocol or design in a `12_Progress/` note; executable settings in the code-side README or recipe. Link it from the task line.
 - A request to "make a plan" or "update the sweep plan" asks for that protocol document. It reaches ResearchPlan only as the task lines the plan implies, unless the user names ResearchPlan as the place for the content itself.
 - Automations and long-running sessions change ResearchPlan only to tick ✅, reschedule ⏳/📅, or add a task line. An automation brief that mentions ResearchPlan says so.
 - `# Plan` names which ResearchPlan tasks today serves; a `# Next Steps` item that becomes real work is added as a `#task` line linking back to the note. Edit task lines in place; never move a line or change its `^id`, because daily notes block-link into them. When moving content out, keep any heading that a `02_Confirmed/` note links to, as a one-line stub pointing to the new location.
@@ -92,9 +92,9 @@ Define a generating function ($f(x,y) = [1+\cos K(x^2+y^2)]/2$, level cut at $1/
 
 The vault describes; the code side (`~/10_Projects/<bucket>/<slug>/`) holds data, scripts, and runs. Every result names what produced it.
 
-- Pointer form (policy §5): `code: 30_Codes/dithering2/Lloyd.py`, `data: 20_Data/color_mixing/2026-10-15_run/`, `run: experiments/2026-10-21_matched-tetramers/`, relative to the project's `code_root:` in the vault project `README.md` frontmatter. Plain text in backticks, never an Obsidian link, never an absolute path (`/home`, `/mnt`, `C:\`). Remote HPC paths appear only inside sim-tracker fences.
+- Pointer form (policy §5): `code: 32_Codes/dithering2/Lloyd.py`, `data: 20_Data/color_mixing/2026-10-15_run/`, `run: experiments/2026-10-21_matched-tetramers/`, relative to the project's `code_root:` in the vault project `README.md` frontmatter. Plain text in backticks, never an Obsidian link, never an absolute path (`/home`, `/mnt`, `C:\`). Remote HPC paths appear only inside sim-tracker fences.
 - Name the post-processing script and the dataset directory together, each where it actually lives: a single-use script sits beside its data, reusable code is in the repo (global research-code workflow).
-- The two trees share one numbering: a two-digit prefix means one thing on one side and nothing else on the other. Do not create data or figure folders in the vault. Where a prefix already collides (`20_Progress` vs `20_Data`, `25_Figures` vs `25_Figs`), say so in the note and leave renaming to the user.
+- Use `12_Progress/` in the vault for literature syntheses and intermediate results. Keep meeting slides and reports in the paired code project’s `15_MeetingReports/`, datasets in `20_Data/`, and curated figures in `25_Figures/`. Keep note attachments in `_assets/`.
 
 **Figures.** Copy a frozen snapshot into `<root>/10_ResearchNotes/_assets/<project>_YYYYMMDD_<n>.png` at citation time; code-side figures change, the note must not. Take the next unused index. Embed, blank line, then the caption **directly below**: `**Fig. 3** — …`; a blank line between consecutive embeds. Group embeds by what they show (Figs. 3–4 under one caption, Fig. 5 alone). Name the script that drew it.
 
@@ -106,7 +106,7 @@ The vault describes; the code side (`~/10_Projects/<bucket>/<slug>/`) holds data
 
 ## What does not go here
 
-- `<root>/20_Progress/`: results organized over weeks and months. Finalized simulation setups, settled parameters, long data-acquisition campaigns, the publication ledger. The daily note links to them; operational detail (queue failures, debugging) stays in the daily note. Plasmonic keeps two: `SimulationProgress.md` (results ledger for publication) and `SimulationParameters.md` (settled parameters).
+- `<root>/12_Progress/`: results organized over weeks and months. Finalized simulation setups, settled parameters, long data-acquisition campaigns, the publication ledger. The daily note links to them; operational detail (queue failures, debugging) stays in the daily note. Plasmonic keeps two: `SimulationProgress.md` (results ledger for publication) and `SimulationParameters.md` (settled parameters).
 - `20_Topics/`, `40_Resources/`: wiki pages and source summaries (wiki-ingest, paper-reviewer).
 - `60_Logs/01_Daily/`: the personal daily log and pomodoro records.
 

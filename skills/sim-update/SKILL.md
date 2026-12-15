@@ -99,7 +99,7 @@ index. Allowed, conservative repairs: add a missing Active row (`register KEY`);
 unambiguous path or static field in a registry row from a valid source block; return an unsupported
 (index-only) Closed entry to Active after inspecting the raw fence and establishing that it has no
 `closure` field. Preserve the previous index claim and the repair reason in a dated repair record
-under `<root>/20_Progress/`. Ambiguous identity, conflicting source records, and malformed historical
+under `<root>/12_Progress/`. Ambiguous identity, conflicting source records, and malformed historical
 blocks stay quarantined: never repair malformed YAML silently or use regex-extracted job states as
 evidence. Confirmed notes stay unchanged; record corrections in a dated amendment with the exact
 source location and hash. Do not create a second tracker with the same ID. Inside a tracker fence,

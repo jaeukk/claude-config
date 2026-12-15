@@ -10,7 +10,7 @@ The outline is the owner's: the story and the strength of each claim are not you
    Look in the request and in `<root>/40_Manuscript/` for an outline the owner wrote or an
    earlier session saved. An existing outline is the starting point: check its claims, do not
    replace them. A saved one counts as approved only if it records the approval.
-2. **Read the record before proposing a claim.** Look first in `<root>/20_Progress/`, then in the
+2. **Read the record before proposing a claim.** Look first in `<root>/12_Progress/`, then in the
    dated notes it links to. Then search both dated-note folders for later notes on the same
    quantity: a note in `02_Confirmed/` is frozen, so its correction is a newer note, in
    `01_NotConfirmed/` at first and in `02_Confirmed/` once validated (rule 4). Read the note

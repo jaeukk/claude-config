@@ -16,7 +16,7 @@ Files: `reference.md` (all component syntax; read it when writing a page), `exam
 
 Never inside the vault (`~/20_Notes`): its policy allows only `.md` and png/jpg/svg/pdf and forbids scripts, and `build.py` refuses such a path.
 
-- Notes from a vault project folder go to that project's `~/10_Projects/<status>/<project>/10_Reports/`. Folder names can differ (`Multistealthy` is `multi-stealthy`): match by the project's `CLAUDE.md`, or ask. If the folder is in git and not ignored, say so in one line.
+- Notes from a vault project folder go to that project's `~/10_Projects/<status>/<project>/15_MeetingReports/`. Folder names can differ (`Multistealthy` is `multi-stealthy`): match by the project's `CLAUDE.md`, or ask. If the folder is in git and not ignored, say so in one line.
 - Everything else goes to `"$(dirname "$(readlink -f ~/20_Notes)")/30_Reports/"`.
 
 ## Procedure

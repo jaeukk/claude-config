@@ -6,8 +6,8 @@ Usage: simtrack.py [--project NAME | --root DIR | --all] [--note YYYY-MM-DD] [--
 
 Reads every fenced sim-tracker block under <root>/10_ResearchNotes/{01_NotConfirmed,02_Confirmed},
 polls the unverified jobs of every valid, unclosed block with one bounded batched query per
-endpoint, saves raw captures in <root>/20_Progress/sim-evidence/<date>/, indexes them in
-<root>/20_Progress/SimulationEvidence_<date>.md, and rewrites only the changed job items of
+endpoint, saves raw captures in <root>/12_Progress/sim-evidence/<date>/, indexes them in
+<root>/12_Progress/SimulationEvidence_<date>.md, and rewrites only the changed job items of
 blocks in 01_NotConfirmed. It never verifies, closes, moves notes, submits jobs, or touches
 SimulationRegistry.md; that is sim-update's job.
 
@@ -257,7 +257,7 @@ class Run:
     def __init__(self, root: Path, dry: bool, label: str = "sim-tracker poll"):
         self.root, self.dry, self.label = root, dry, label
         self.t = dt.datetime.now().astimezone()
-        self.rel = f"20_Progress/sim-evidence/{self.t.date()}"
+        self.rel = f"12_Progress/sim-evidence/{self.t.date()}"
         self.dead: dict[str, str] = {}
         self.lines: list[str] = []
         self.indexed = 0
@@ -291,7 +291,7 @@ class Run:
         line = (f"- `{c.path}`: {host} {name}; IDs {', '.join(ids) or '-'}; {span}; "
                 f"command exit {rc}; stdout SHA-256 `{c.sha}`; stderr SHA-256 `{meta['stderr_sha256']}`.\n")
         if not self.dry:
-            idx = self.root / "20_Progress" / f"SimulationEvidence_{self.t.date()}.md"
+            idx = self.root / "12_Progress" / f"SimulationEvidence_{self.t.date()}.md"
             head = "" if idx.exists() else f"# Simulation evidence — {self.t.date()}\n"
             head += "" if self.indexed else f"\n## {self.label} {self.t:%H:%M:%S%z}\n\n"
             with open(idx, "a", encoding="utf-8") as f:
@@ -885,7 +885,7 @@ def selftest() -> None:
         assert slurm_job("7", "0-1", {}, {}, False) is None, "sacct error is no evidence"
 
         lines, dead = poll_root(root, None, dry=True)
-        assert (nc / "2026-10-29.md").read_text() == nc_text and not (root / "20_Progress").exists(), "dry run wrote"
+        assert (nc / "2026-10-29.md").read_text() == nc_text and not (root / "12_Progress").exists(), "dry run wrote"
         lines, dead = poll_root(root, None, dry=False)
         report = "\n".join(lines)
         assert dead and "neuron: UNAVAILABLE" in report, report
@@ -908,7 +908,7 @@ def selftest() -> None:
         assert [j["state"] for j in loc["jobs"]] == ["RUNNING", "EXITED", "RUNNING"], loc
         assert loc["jobs"][1]["exit"] == 0 and loc["jobs"][2]["last_query"]["result"] == "UNKNOWN", "bad receipt"
         assert (cf / "2026-10-01.md").read_text() == cf_text and "PROPOSED ONLY" in report, "02_Confirmed edited"
-        ev = (root / "20_Progress" / f"SimulationEvidence_{dt.date.today()}.md").read_text()
+        ev = (root / "12_Progress" / f"SimulationEvidence_{dt.date.today()}.md").read_text()
         assert "qstat" in ev and "sacct" in ev and "screen" in ev, ev
         assert "endpoint 2026-10-29T10:00:00+0900 to 2026-10-29T10:00:00+0900" in ev, "Nurion stamps lost"
 
@@ -922,7 +922,7 @@ def selftest() -> None:
             raise AssertionError("interrupt swallowed")
         except KeyboardInterrupt:
             pass
-        ev2 = (root / "20_Progress" / f"SimulationEvidence_{dt.date.today()}.md").read_text()
+        ev2 = (root / "12_Progress" / f"SimulationEvidence_{dt.date.today()}.md").read_text()
         assert ev2.count("nurion qstat") == 2, "capture taken before an interrupt was not indexed"
     finally:
         LIVE, REMOTE = _ssh_live, _ssh_run
