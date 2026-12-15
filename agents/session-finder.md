@@ -68,7 +68,7 @@ For each session you list, check the transcript, then the name. They are separat
     ls ~/.claude/projects/*/SESSION_ID.jsonl
     grep -a -h -o '"customTitle":"[^"]*"' ~/.claude/projects/*/SESSION_ID.jsonl | tail -1
 
-`ls` finds no file: the transcript was deleted (after 60 days) and the session cannot be resumed.
+`ls` finds no file: the transcript was deleted (after 180 days) and the session cannot be resumed.
 `ls` finds the file and `grep` prints nothing: the session exists, has no name, and can be resumed.
 
 Sessions named after a task ID, in the store of one launch folder. The ID must be a whole item of

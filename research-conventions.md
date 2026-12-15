@@ -118,7 +118,7 @@ three times. The user manual is `_WORKSPACE/30_Reports/Session_Tracking_Manual.h
   transcripts), `~/.codex/session_index.jsonl` and `~/.codex/history.jsonl`, and agy's
   `conversation_summaries.db`. Built in: Ctrl+A in the `/resume` picker, `claude -r <session ID>`
   from any folder, `codex resume --all`, `agy conversations list`.
-- **Lifetimes.** Claude transcripts are deleted after 60 days (`cleanupPeriodDays`). Finished
+- **Lifetimes.** Claude transcripts are deleted after 180 days (`cleanupPeriodDays`). Finished
   multiagent task folders are purged after 60 idle days with the engine's `purge-tasks` (it only
   lists until `--delete` is passed), and agy conversations with `agy conversations clean
   --older-than 60d`. Whatever must last goes into a note or the repository first.
