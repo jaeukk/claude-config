@@ -173,18 +173,30 @@ read-only (`POST` → `400 "Endpoint does not support method"`). Add items via t
 **Connector** `POST /connector/saveItems` into the currently-selected collection
 — full recipe in the **`zotero-obsidian-sync`** skill. Don't conclude "can't write."
 
-# HPC — KISTI (Nurion and Neuron)
+# HPC — KISTI (Hangang and Neuron)
 
-**Two different machines, easy to confuse by name:**
+**Nurion is retired** (user service ended 2026-10-30; its data were deleted from 2026-11-01).
+Its scratch was copied to Hangang scratch at the same relative paths, and KISTI copied Nurion
+`/home01` to Hangang `/home01/e1837a01/nurion_home01/`, so an old path `/home01/e1837a01/<p>`
+now reads `/home01/e1837a01/nurion_home01/<p>`. Old notes still cite Nurion PBS job IDs
+(`23342240.pbs`); the only remaining record of those jobs is the Gmail **`HPC notices/Nurion`**
+label (query it by label *display name*; the label-ID form returns nothing). In old Nurion run
+folders the PBS `.e`/`.o` files are usually empty; the traceback is in `./*_o.log`.
 
-- **Nurion** — `nurion` (nurion.ksc.re.kr) + `nurion-dm` (data-mover). **PBS Pro**
-  (`qsub`/`qstat`/`qdel`). Where the FDTD/meep work runs.
-- **Neuron** — `neuron` (neuron01.ksc.re.kr) + `neuron-dm`. **SLURM**
-  (`sbatch`/`squeue`/`sacct`/`scancel`), GPU partitions e.g. `amd_a100nv_8`, conda env
-  `zeta2`. Where the three-point $\zeta$/$\eta$ Monte-Carlo runs live
-  (`/scratch/e1837a01/plasmon/three-point/`). Neuron **rejects** a bare
-  `#SBATCH --comment etc`; it now requires `--comment="field=<field>;appl=<program>"`
-  (`showappl` lists the values; use `field=phys;appl=in_house` for the in-house code).
+**Two different machines, both Slurm:**
+
+- **Hangang** (KISTI's 6th system; paid service from 2026-12-14) — where the FDTD/meep work
+  runs. Hosts: `hangang-cpu` (CPU login: AMD EPYC, x86-64), `hangang` (GPU login: GH200,
+  aarch64, needs separate builds), `hangang-dm` (data mover). Slurm account `na1493`. The login
+  banner lists the partitions this account may use; on 2026-12-15: `normal_cpu` (24 h),
+  `long_cpu` (60 h), `hugemem`, and the GPU `normal`. Every job needs
+  `--comment="field=<field>;appl=<program>"` (`showappl` lists the values; the 2026-10-29 test
+  job used `field=phys;appl=misc`) and must be submitted from `/scratch/$USER` or
+  `/appsdata/$USER`.
+- **Neuron** — `neuron` (neuron01.ksc.re.kr) + `neuron-dm`. GPU partitions e.g.
+  `amd_a100nv_8`, conda env `zeta2`. Where the three-point $\zeta$/$\eta$ Monte-Carlo runs live
+  (`/scratch/e1837a01/plasmon/three-point/`). It also requires the `--comment` above; use
+  `field=phys;appl=in_house` for the in-house code.
 
 User `e1837a01` on all of them. All use `ControlMaster auto` +
 `ControlPath ~/.ssh/controlmasters/%r@%h:%p` + `ControlPersist 12h`, plus
@@ -194,25 +206,33 @@ User `e1837a01` on all of them. All use `ControlMaster auto` +
 is why masters kept vanishing after ~2 h idle. The keepalives are the actual fix, and
 they only apply to masters started **after** the change.
 
-**The two Nurion hosts have strictly disjoint roles — neither substitutes for the other:**
+**Hangang hosts have separate roles** (the same split held on Nurion):
 
-- **File I/O** (`scp`/`rsync`, all data movement) works **only through `nurion-dm`**.
-  Do *not* route transfers through `nurion` even though `/scratch` is the same
-  shared filesystem — the compute-login host may block or throttle them.
-- **Job submission and scheduler queries** (`qsub`, `qstat`, `qdel`) work **only
-  through `nurion`**. Do not attempt them on `nurion-dm`.
+- **File I/O** (`scp`/`rsync`, all data movement) goes **only through `hangang-dm`**. The login
+  nodes are for compiling and submitting and kill long processes (CPU-time limit
+  `ulimit -t` = 1800 s on `hangang-cpu`, measured 2026-12-15).
+- **Job submission and scheduler queries** (`sbatch`, `squeue`, `sacct`, `scancel`) go through
+  `hangang-cpu` (or `hangang` for GPU jobs), never `hangang-dm`.
 - A task that both submits a job *and* moves its output therefore needs **both**
   sockets live; each is opened separately by the user and each has its own socket
   file — having one does **not** cover the other.
 
+**Storage** (`showquota` prints all three): `/home01` 64 GB and 500k files per user, not purged;
+`/scratch` 80 TB and 5M files per group, and **files not accessed for 15 days are deleted**
+(judged by access time; no recovery, no backup); `/appsdata` 20 TB per group, no purge
+specified. On 2026-11-25 and 2026-12-14 files 18–36 days past their last access were still
+present, so the purge was not yet enforced; do not rely on that. Plasmon refreshes the access
+times with `.claude/scripts/hangang_weekly_touch.sh` (`touch -a`, keeps modification times).
+
 **Auth requires an interactive OTP** (keyboard-interactive), which I cannot supply.
 Non-interactive use works only while the user has a live master socket. Check with
-`ssh -O check nurion` before any remote command. If it is dead, **ask the user to
-open it** (`ssh nurion` / `ssh nurion-dm`, enter OTP, leave it open) — do **not**
+`ssh -O check hangang-cpu` before any remote command. If it is dead, **ask the user to
+open it** (`ssh hangang-cpu` / `ssh hangang-dm`, enter OTP, leave it open) — do **not**
 retry ssh repeatedly. Repeated failures (`ssh_askpass: … No such file or
 directory`, `Too many authentication failures`) risk **account lockout**; stop
-after the first failure. (The periodic `ssh <host> true` warm-up ping is no longer
-needed — `ServerAliveInterval` does it.)
+after the first failure. Use `-o BatchMode=yes -o ProxyCommand=false` on scripted calls, so
+a socket that died after the check fails locally instead of starting a new login attempt.
+`Connection refused` from `ssh -O check` means a stale socket file: the session is gone.
 
 **Distinguish a dead socket from a wedged one.** `ssh -O check` can report
 "Master running" while every new session hangs. Cause: one hung remote command holds a
@@ -224,17 +244,12 @@ command that hangs is **not** an auth failure and carries no lockout risk.
 
 Other recurring traps:
 
-- **`scp`**: the default SFTP-based scp fails with `Connection closed`. Use the
-  legacy protocol: `scp -O …`.
-- **Nurion's scheduler is PBS Pro** — `qsub`, never `sbatch`. Job IDs look like
-  `23342240.pbs`; scripts carry `#PBS` directives. **Neuron is the opposite** (Slurm,
-  `#SBATCH`, numeric job ids) — check which machine before reaching for a command, and
-  note that a `sim-tracker` block for a Neuron job cannot be polled with `qstat`.
-- **PBS `.e`/`.o` files are usually empty** (`-k eo` plus a redirect); the real
-  Python/meep traceback is in the working directory as `./*_o.log`.
-- `qstat -x` history is purged quickly. For a job it no longer knows, fall back to
-  the Gmail **`HPC notices/Nurion`** label — query by label *display name*, since
-  the label-ID form returns nothing.
+- **Transfers:** on Nurion the default SFTP-based `scp` failed with `Connection closed` and
+  needed `scp -O`; untested on Hangang. A streamed `ssh hangang-dm 'tar … -cf -'` works
+  (about 9 MB/s per stream, 11 MB/s with four, 2026-11-25); all channels share one TCP
+  connection.
+- **`sim-tracker` does not know Hangang yet** (it polls PBS on Nurion and Slurm on Neuron and
+  Della); poll Hangang jobs with `squeue`/`sacct` on `hangang-cpu`.
 
 # HPC — Princeton Della
 
