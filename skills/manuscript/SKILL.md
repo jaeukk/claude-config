@@ -1,6 +1,6 @@
 ---
 name: manuscript
-description: Write and revise the owner's physics papers in LaTeX (REVTeX, BibTeX, an Overleaf git clone) — draft sections from the project's research notes, prepare figures and captions, bring references from Zotero into the paper's .bib, revise after referee reports, build the marked-changes PDF, and write replies to referees, letters to the editor and cover letters. Use whenever a session edits or builds a paper, its supplementary material, its .bib or a reply letter in a project's `40_Manuscripts/` folder, or the user says "draft the Results section", "write up the paper", "add this reference", "fix the caption", "the referee reports came in", "reply to the referees", "make the latexdiff" or "cover letter", even when they never say "manuscript". Not for the arXiv source package of an accepted paper (prepare-arxiv-submission), daily research notes (research-note), reports and slides, or the CV publication list.
+description: Write and revise the owner's physics papers in LaTeX (REVTeX, BibTeX, an Overleaf git clone) — draft sections from the project's research notes, prepare figures and captions, bring references from Zotero into the paper's .bib, audit a draft against the research record, revise after referee reports, build the marked-changes PDF, and write replies to referees, letters to the editor and cover letters. Use whenever a session edits, builds or audits a paper, its supplementary material, its .bib or a reply letter in a project's `40_Manuscripts/` folder, or the user says "draft the Results section", "write up the paper", "add this reference", "fix the caption", "audit the paper", "check the numbers", "the referee reports came in", "reply to the referees", "make the latexdiff" or "cover letter", even when they never say "manuscript". Not for the arXiv source package of an accepted paper (prepare-arxiv-submission), daily research notes (research-note), reports and slides, or the CV publication list.
 ---
 
 # manuscript
@@ -100,6 +100,7 @@ unread.
 |---|---|
 | Drafting sections from the research notes | `references/drafting.md` |
 | Figures, captions, the `.bib` and citations | `references/figures-references.md` |
+| Auditing a draft against its record: numbers and descriptions, and in a full audit equations, methods, figures and citations | `references/audit.md` |
 | Referee reports: revision, the marked-changes PDF, replies, letters to the editor, cover letters | `references/revision-replies.md` |
 
 Packaging an accepted paper for arXiv belongs to `prepare-arxiv-submission`.
