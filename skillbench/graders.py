@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent  # the configuration repo (worktree)
 RULE_FILES = [
-    ROOT / "rules/python-core.md",
+    ROOT / "skillbench/candidates/python-core.md",
     ROOT / "skills/python-guidelines/SKILL.md",
     ROOT / "research-conventions.md",
     ROOT / "skills/math-unicode/SKILL.md",

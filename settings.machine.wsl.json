@@ -31,16 +31,6 @@
             "statusMessage": "Checking research note…"
           }
         ]
-      },
-      {
-        "matcher": "Write|Edit|MultiEdit|Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 $HOME/.claude/hooks/python-check.py",
-            "timeout": 60
-          }
-        ]
       }
     ]
   }

@@ -34,7 +34,7 @@ from pathlib import Path
 import graders
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent  # the configuration repo (worktree): source of rules/ and hooks/
+ROOT = HERE.parent  # the configuration repo (worktree): source of hooks/; candidate rules are in candidates/
 TASKS_DIR = HERE / "tasks"
 RUNS = Path.home() / ".cache/skillbench/runs"
 PROJECTS = Path.home() / ".claude/projects"
@@ -130,7 +130,7 @@ def _hook_settings() -> dict:
 
 def _core_text() -> str:
     """The core rules file without its frontmatter: the inline arm carries the same text the path rule does."""
-    text = (ROOT / "rules/python-core.md").read_text(encoding="utf-8")
+    text = (HERE / "candidates/python-core.md").read_text(encoding="utf-8")
     return text.split("\n---\n", 1)[1] if text.startswith("---\n") else text
 
 
@@ -150,9 +150,9 @@ ARMS = {
     "A2a": {"claude_md": TRIGGER_IMPERATIVE},
     "A2b": {"claude_md": TRIGGER_BLOCK},
     "A3": {"claude_md": _core_text()},
-    "A4": {"rules": ["rules/python-core.md"]},
+    "A4": {"rules": ["candidates/python-core.md"]},
     "A6": {"settings": _hook_settings()},
-    "A46": {"rules": ["rules/python-core.md"], "settings": _hook_settings()},
+    "A46": {"rules": ["candidates/python-core.md"], "settings": _hook_settings()},
     "AM": {"claude_md": MATH_LINE},
 }
 for _spec in ARMS.values():
@@ -213,7 +213,7 @@ def apply_arm(arm: str, ws: Path) -> None:
         (dot / "CLAUDE.md").write_text(spec["claude_md"], encoding="utf-8")
     for rule in spec.get("rules", []):
         (dot / "rules").mkdir(parents=True, exist_ok=True)
-        shutil.copy(ROOT / rule, dot / "rules" / Path(rule).name)
+        shutil.copy(HERE / rule, dot / "rules" / Path(rule).name)
     dot.mkdir(exist_ok=True)
     settings = {**spec.get("settings", {}), "permissions": {"deny": DENY}}
     (dot / "settings.json").write_text(json.dumps(settings, indent=1), encoding="utf-8")

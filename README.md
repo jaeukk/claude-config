@@ -29,7 +29,8 @@ Everything else under `~/.claude` (credentials, `sessions/`, `projects/`, caches
   goal-driven), from [multica-ai/andrej-karpathy-skills](https://github.com/multica-ai/andrej-karpathy-skills)
   (replaces the earlier `carefulcoding` copy of the same content). Typed only on Claude Code
   (`disable-model-invocation`): it is the multiagent conductor's authoritative copy of these
-  principles, and its few rules that every session needs are in `CLAUDE.md`.
+  principles. Sessions loaded it twice in the 2026-12 audit; ponytail and the ambiguity rule in
+  `CLAUDE.md` cover most of what it adds.
 - **`caveman-skill`** — extreme brevity / code-first output.
 - **`organizer`** — read and reorganize files in the filesystem.
 - **`zotero-obsidian-sync`** — Zotero ↔ Obsidian conventions with per-machine vault-path resolution.
