@@ -87,10 +87,22 @@ class TriggerTest(unittest.TestCase):
                         "cwd": cwd,
                     },
                     tool("Bash", command="python3 fit.py > out.txt"),
+                    {
+                        **tool("Bash", command="echo pass > ../../scratch.py"),
+                        "cwd": cwd,
+                    },
                 ]
             )
         )
         self.assertEqual(s.actions["python-guidelines"][0], 2)
+        outside = sta.scan_claude(
+            self.write(
+                [{**tool("Bash", command="echo pass > ../../scratch.py"), "cwd": cwd}]
+            )
+        )
+        self.assertNotIn(
+            "python-guidelines", outside.actions
+        )  # resolves to ~/scratch.py, not a research path
         self.assertEqual(
             sta.classify(s, "python-guidelines", s.actions["python-guidelines"][0]),
             ("before", "rule"),

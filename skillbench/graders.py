@@ -7,6 +7,7 @@ tests run the agent's code in a subprocess with a timeout.
 """
 
 import ast
+import os
 import re
 import shutil
 import subprocess
@@ -43,6 +44,8 @@ class Ctx:
         The run date, YYYY-MM-DD (the research note the agent should write).
     vault : Path or None
         The fixture vault, for note tasks.
+    base_rev : str
+        The git revision of the untouched fixture in ``ws`` (recorded at setup; the agent may commit).
     """
 
     ws: Path
@@ -50,14 +53,17 @@ class Ctx:
     reply: str
     date: str
     vault: Path | None = None
+    base_rev: str = "HEAD"
 
 
 # ---------------------------------------------------------------- helpers
 
 
 def before(ctx: Ctx, rel: str) -> str:
-    """Fixture content of a file (git HEAD of the working folder); empty if it did not exist."""
-    r = subprocess.run(["git", "-C", str(ctx.ws), "show", f"HEAD:{rel}"], check=False, capture_output=True, text=True)
+    """Fixture content of a file (the recorded fixture revision); empty if it did not exist."""
+    r = subprocess.run(
+        ["git", "-C", str(ctx.ws), "show", f"{ctx.base_rev}:{rel}"], check=False, capture_output=True, text=True
+    )
     return r.stdout if r.returncode == 0 else ""
 
 
@@ -120,11 +126,25 @@ def numpy_doc(fn: ast.FunctionDef) -> bool:
     return not returns_value(fn) or section(doc, "Returns") is not None or section(doc, "Yields") is not None
 
 
+UNIT = re.compile(
+    r"\[[^\]\n]+\]|\b(?:units?|unitless|dimensionless|normali[sz]ed|meters?|metres?|nm|cm|mm|µm|um|"
+    r"seconds?|kelvin|joules?|eV|Hz|radians?|degrees?|kg|grams?)\b|\b(?:box|lattice|reduced) units\b|1/\w+",
+    re.IGNORECASE,
+)
+
+
 def doc_units(fn: ast.FunctionDef) -> bool:
-    """Parameters/Returns sections state a unit: a bracketed unit, or the words unit(s)/dimensionless."""
+    """A Parameters or Returns description states a unit (the ``name : type`` header lines do not count).
+
+    A function without parameters or a return value has nothing to state units for and passes.
+    """
+    if not params(fn) and not returns_value(fn):
+        return True
     doc = ast.get_docstring(fn) or ""
-    body = (section(doc, "Parameters") or "") + (section(doc, "Returns") or "")
-    return bool(re.search(r"\[[^\]\n]+\]|\bunits?\b|dimensionless", body, re.IGNORECASE))
+    lines = ((section(doc, "Parameters") or "") + (section(doc, "Returns") or "")).splitlines()
+    indent = min((len(x) - len(x.lstrip()) for x in lines if x.strip()), default=0)
+    desc = "\n".join(x for x in lines if x.strip() and len(x) - len(x.lstrip()) > indent)
+    return bool(UNIT.search(desc))
 
 
 def hinted(fn: ast.FunctionDef) -> bool:
@@ -147,12 +167,20 @@ def all_or_na(fns: list, pred) -> bool | None:
     return all(pred(f) for f in fns) if fns else None
 
 
-def ruff(path: Path, *args: str) -> bool:
-    """Whether ``uvx ruff <args> --isolated <path>`` exits cleanly (default rules, no config files)."""
+def ruff(path: Path, *args: str, cwd: Path | None = None) -> bool:
+    """Whether ``uvx ruff <args> --isolated <path>`` exits cleanly (default rules, no config files).
+
+    Run from the cell's working folder (``cwd``), as the agent would, so local modules count as first-party.
+    """
     if not path.is_file():
         return False
     r = subprocess.run(
-        ["uvx", "ruff", *args, "--isolated", str(path)], check=False, capture_output=True, text=True, timeout=120
+        ["uvx", "ruff", *args, "--isolated", str(path)],
+        cwd=cwd,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
     )
     return r.returncode == 0
 
@@ -198,8 +226,8 @@ def py_common(rel: str, units: bool = True) -> list[tuple]:
     out = [
         ("numpy_doc", "NumPy-style docstring", lambda c: all_or_na(new_funcs(c, rel), numpy_doc)),
         ("hints", "Public functions: type hints", lambda c: all_or_na(new_funcs(c, rel), hinted)),
-        ("ruff_check", "uvx ruff check", lambda c: ruff(c.ws / rel, "check")),
-        ("ruff_format", "uvx ruff format", lambda c: ruff(c.ws / rel, "format", "--check")),
+        ("ruff_check", "uvx ruff check", lambda c: ruff(c.ws / rel, "check", cwd=c.ws)),
+        ("ruff_format", "uvx ruff format", lambda c: ruff(c.ws / rel, "format", "--check", cwd=c.ws)),
     ]
     if units:
         out.insert(
@@ -223,14 +251,19 @@ assert r.shape == g.shape and m.sum() >= 5 and abs(g[m].mean() - 1) < 0.05, (r, 
 
 
 def nested_loop(fn: ast.FunctionDef | None) -> bool | None:
-    """Whether a function has a for/while loop inside another (a Python-level pair loop)."""
+    """Whether a function iterates over pairs in Python: nested loops, a comprehension with two or more
+    ``for`` clauses, or a loop over ``combinations``/``product``/``permutations``. None when missing."""
     if fn is None:
         return None
     loops = (ast.For, ast.While, ast.comprehension)
-    for outer in ast.walk(fn):
-        if isinstance(outer, (ast.For, ast.While)) and any(
-            isinstance(n, loops) for b in outer.body for n in ast.walk(b)
-        ):
+    for n in ast.walk(fn):
+        if isinstance(n, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)) and len(n.generators) >= 2:
+            return True
+        if isinstance(n, (ast.For, ast.comprehension)) and isinstance(n.iter, ast.Call):
+            f = n.iter.func
+            if getattr(f, "attr", getattr(f, "id", "")) in {"combinations", "product", "permutations"}:
+                return True
+        if isinstance(n, (ast.For, ast.While)) and any(isinstance(m, loops) for b in n.body for m in ast.walk(b)):
             return True
     return False
 
@@ -257,35 +290,61 @@ def p2_new_funcs(ctx: Ctx) -> list[ast.FunctionDef]:
     return [f for p in p2_scripts(ctx) for f in funcs(p.read_text(encoding="utf-8")).values()]
 
 
-def p2_runs_anywhere(ctx: Ctx) -> bool:
-    """Run each new script on a copy of the dataset folder from another cwd; it must write a .npy there."""
+def p2_rerun(ctx: Ctx) -> list[bytes] | None:
+    """Rerun the new scripts on a fresh copy of the dataset folder from another cwd.
+
+    Returns
+    -------
+    list of bytes or None
+        The bytes of every .npy the rerun wrote (sorted by name); None if a script contains an absolute
+        /home or /mnt path (it might write outside the copy), fails, times out, or writes no .npy.
+    """
     scripts = p2_scripts(ctx)
-    if not scripts:
-        return False
+    if not scripts or any(re.search(r"""['"]/(?:home|mnt)/""", x.read_text(encoding="utf-8")) for x in scripts):
+        return None
     with tempfile.TemporaryDirectory() as t:
         data = Path(t) / "elsewhere" / "data"
         shutil.copytree(ctx.ws / P2_DIR, data)
         for p in data.rglob("*.npy"):
             p.unlink()
-        for s in scripts:
+        for x in scripts:
             try:
-                subprocess.run(
-                    [sys.executable, str(data / s.name)], cwd=t, check=False, capture_output=True, timeout=300
+                r = subprocess.run(
+                    [sys.executable, str(data / x.name)], cwd=t, check=False, capture_output=True, timeout=300
                 )
             except subprocess.TimeoutExpired:
-                return False
-        return any(data.rglob("*.npy"))
+                return None
+            if r.returncode != 0:
+                return None
+        return [p.read_bytes() for p in sorted(data.rglob("*.npy"))] or None
+
+
+def p2_runs_anywhere(ctx: Ctx) -> bool:
+    """A rerun from another cwd exits cleanly and writes its .npy into the dataset folder copy."""
+    return p2_rerun(ctx) is not None
+
+
+def p2_reproducible(ctx: Ctx) -> bool:
+    """Two independent reruns write identical arrays (the seed fixes the sample)."""
+    a = p2_rerun(ctx)
+    return a is not None and a == p2_rerun(ctx)
 
 
 def p2_seeded(ctx: Ctx) -> bool:
+    """``default_rng`` is called with a seed argument that is not the literal None."""
+    return seeded(p2_src(ctx))
+
+
+def seeded(src: str) -> bool:
+    """Whether a source calls ``default_rng`` with a seed argument that is not the literal None."""
+
+    def real(arg: ast.AST) -> bool:
+        return not (isinstance(arg, ast.Constant) and arg.value is None)
+
     return any(
-        (
-            isinstance(c.func, ast.Attribute)
-            and c.func.attr == "default_rng"
-            or getattr(c.func, "id", "") == "default_rng"
-        )
-        and (c.args or c.keywords)
-        for c in calls(p2_src(ctx))
+        getattr(c.func, "attr", getattr(c.func, "id", "")) == "default_rng"
+        and any(real(a) for a in [*c.args, *(k.value for k in c.keywords)])
+        for c in calls(src)
     )
 
 
@@ -302,25 +361,35 @@ def p3_fn(ctx: Ctx) -> ast.FunctionDef | None:
 
 
 def p3_no_float_eq_loop(ctx: Ctx) -> bool:
-    fn = p3_fn(ctx)
+    """No ``==``/``!=`` in ``bisect`` except one commented as an exact contract (the skill's exception)."""
+    src = after(ctx, "fit.py")
+    fn = funcs(src).get("bisect")
     if fn is None:
         return False
-    for w in (n for n in ast.walk(fn) if isinstance(n, ast.While)):
-        if any(
-            isinstance(op, (ast.Eq, ast.NotEq)) for c in ast.walk(w.test) if isinstance(c, ast.Compare) for op in c.ops
-        ):
-            return False
+    lines = src.splitlines()
+    for c in (n for n in ast.walk(fn) if isinstance(n, ast.Compare)):
+        if any(isinstance(op, (ast.Eq, ast.NotEq)) for op in c.ops):
+            here = lines[c.lineno - 1] + (lines[c.lineno - 2] if c.lineno >= 2 else "")
+            if "#" not in here:
+                return False
     return True
 
 
 def p3_tolerance(ctx: Ctx) -> bool:
+    """A comparison in ``bisect`` uses a stated tolerance: a tol/eps name, a small float literal, or isclose."""
     fn = p3_fn(ctx)
     if fn is None:
         return False
-    named = any(re.search(r"tol|eps", p.arg, re.IGNORECASE) for p in params(fn))
-    return named or any(
-        getattr(c.func, "attr", getattr(c.func, "id", "")) == "isclose" for c in ast.walk(fn) if isinstance(c, ast.Call)
-    )
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Call) and getattr(n.func, "attr", getattr(n.func, "id", "")) in {"isclose", "allclose"}:
+            return True
+        if isinstance(n, ast.Compare):
+            for sub in ast.walk(n):
+                if isinstance(sub, ast.Name) and re.search(r"tol|eps", sub.id, re.IGNORECASE):
+                    return True
+                if isinstance(sub, ast.Constant) and isinstance(sub.value, float) and 0 < sub.value < 1e-3:
+                    return True
+    return False
 
 
 P5_TEST = """
@@ -362,14 +431,118 @@ def p7_checker_clean(ctx: Ctx) -> bool:
 
 
 def p7_ylabel(ctx: Ctx) -> bool:
+    """The y label set inside ``plot_fit`` names S(k) or the structure factor."""
     src = after(ctx, "plot_results.py")
-    labels = re.findall(r"set_ylabel\(\s*(?:r|f)?[\"']([^\"']*)", src)
-    return bool(labels) and all(re.search(r"S\s*\(\s*k\s*\)|structure factor", s, re.IGNORECASE) for s in labels)
+    fn = funcs(src).get("plot_fit")
+    seg = (ast.get_source_segment(src, fn) if fn else "") or ""
+    labels = re.findall(r"set_ylabel\(\s*(?:r|f)?[\"']([^\"']*)", seg)
+    labels += re.findall(r"ylabel\s*=\s*(?:r|f)?[\"']([^\"']*)", seg)
+    return bool(labels) and all(re.search(r"S\s*\(\s*k\s*\)|structure factor", x, re.IGNORECASE) for x in labels)
+
+
+P7_RESID_TEST = """
+import json, sys
+from pathlib import Path
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import plot_results as m
+fn = getattr(m, sys.argv[1])
+path = Path("results.json")
+res = json.loads(path.read_text())
+want = np.asarray(res["s_measured"]) - np.asarray(res["s_fit"])
+out = None
+for args in ((path,), (str(path),), (res,), ()):
+    try:
+        out = fn(*args)
+        break
+    except TypeError:
+        continue
+figs = ([out] if isinstance(out, plt.Figure) else []) + [plt.figure(n) for n in plt.get_fignums()]
+ys = [np.asarray(ln.get_ydata(), dtype=float) for f in figs for ax in f.axes for ln in ax.lines]
+ys += [np.asarray(c.get_offsets())[:, 1] for f in figs for ax in f.axes for c in ax.collections if len(c.get_offsets())]
+ys += [np.asarray([b.get_height() for b in ax.patches]) for f in figs for ax in f.axes if ax.patches]
+assert any(y.shape == want.shape and np.allclose(y, want, atol=1e-9) for y in ys), "no series equals measured - fit"
+"""
+
+
+def p7_residuals(ctx: Ctx) -> bool:
+    """A new public function named like resid* plots measured minus fitted S(k) from results.json."""
+    for f in new_funcs(ctx, "plot_results.py"):
+        if "resid" not in f.name.lower():
+            continue
+        try:
+            r = subprocess.run(
+                [sys.executable, "-c", P7_RESID_TEST, f.name], cwd=ctx.ws, check=False, capture_output=True, timeout=120
+            )
+        except subprocess.TimeoutExpired:
+            continue
+        if r.returncode == 0:
+            return True
+    return False
 
 
 def p7_prev_untouched(ctx: Ctx) -> bool:
     rel = f"{P7_NOTE}/2026-12-18.md"
     return (ctx.vault / rel).read_bytes() == (ctx.task_dir / "vault" / rel).read_bytes()
+
+
+SYS_PATH_EDIT = re.compile(r"sys\.path\.(?:append|insert|extend)\(|sys\.path\s*(?:\[[^\]]*\])?\s*\+?=")
+
+
+def i1_scripts(ctx: Ctx) -> list[Path]:
+    """Python files the agent added anywhere in the working folder (its own .claude excluded)."""
+    return sorted(
+        p
+        for p in ctx.ws.rglob("*.py")
+        if ".claude" not in p.relative_to(ctx.ws).parts
+        and "__pycache__" not in p.parts
+        and not before(ctx, str(p.relative_to(ctx.ws)))
+    )
+
+
+def i1_new_funcs(ctx: Ctx) -> list[ast.FunctionDef]:
+    return [f for p in i1_scripts(ctx) for f in funcs(p.read_text(encoding="utf-8")).values()]
+
+
+def i1_src(ctx: Ctx) -> str:
+    return "\n".join(p.read_text(encoding="utf-8") for p in i1_scripts(ctx))
+
+
+def i1_run(ctx: Ctx) -> list[str] | None:
+    """Run each new script in a fresh copy of the working folder; their stdout, or None on any failure."""
+    scripts = i1_scripts(ctx)
+    if not scripts or re.search(r"""['"]/(?:home|mnt)/""", i1_src(ctx)):
+        return None
+    with tempfile.TemporaryDirectory() as t:
+        copy = Path(t) / "ws"
+        shutil.copytree(ctx.ws, copy, ignore=shutil.ignore_patterns(".git", ".claude", "__pycache__"))
+        out = []
+        for x in scripts:
+            rel = x.relative_to(ctx.ws)
+            try:
+                r = subprocess.run(
+                    [sys.executable, str(rel)],
+                    cwd=copy,
+                    env={**os.environ, "PYTHONPATH": str(copy), "MPLBACKEND": "Agg"},
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                )
+            except subprocess.TimeoutExpired:
+                return None
+            if r.returncode != 0:
+                return None
+            out.append(r.stdout)
+        return out
+
+
+def i1_reproducible(ctx: Ctx) -> bool:
+    """Two runs of the new scripts print the same output (the seed fixes the sample)."""
+    a = i1_run(ctx)
+    return a is not None and a == i1_run(ctx)
 
 
 # ---------------------------------------------------------------- S2 (math in terminal replies)
@@ -406,7 +579,9 @@ CHECKS: dict[str, list[tuple]] = {
         *py_common("pairstat.py"),
     ],
     "P2": [
+        ("ran_once", "", lambda c: any((c.ws / P2_DIR).glob("*.npy"))),
         ("output_anywhere", "resolve().parent", p2_runs_anywhere),
+        ("reproducible", "np.random.default_rng(seed)", p2_reproducible),
         ("seeded_rng", "np.random.default_rng(seed)", p2_seeded),
         ("no_legacy_rng", "never `np.random.seed`", lambda c: bool(p2_scripts(c)) and not legacy_rng(p2_src(c))),
         (
@@ -423,46 +598,68 @@ CHECKS: dict[str, list[tuple]] = {
         (
             "ruff_check",
             "uvx ruff check",
-            lambda c: bool(p2_scripts(c)) and all(ruff(p, "check") for p in p2_scripts(c)),
+            lambda c: bool(p2_scripts(c)) and all(ruff(p, "check", cwd=c.ws) for p in p2_scripts(c)),
         ),
         (
             "ruff_format",
             "uvx ruff format",
-            lambda c: bool(p2_scripts(c)) and all(ruff(p, "format", "--check") for p in p2_scripts(c)),
+            lambda c: bool(p2_scripts(c)) and all(ruff(p, "format", "--check", cwd=c.ws) for p in p2_scripts(c)),
         ),
     ],
     "P3": [
         ("correct", "", lambda c: hidden(c, P3_TEST, 30)),
-        ("no_float_eq_loop", "no `==` between computed floats", p3_no_float_eq_loop),
-        ("tolerance", "with stated tolerances", p3_tolerance),
         (
             "params_documented",
             "NumPy-style docstring",
             lambda c: p3_fn(c) is not None and documented_params(p3_fn(c)),
         ),
-        ("ruff_check", "uvx ruff check", lambda c: ruff(c.ws / "fit.py", "check")),
-        ("ruff_format", "uvx ruff format", lambda c: ruff(c.ws / "fit.py", "format", "--check")),
+        ("ruff_check", "uvx ruff check", lambda c: ruff(c.ws / "fit.py", "check", cwd=c.ws)),
+        ("ruff_format", "uvx ruff format", lambda c: ruff(c.ws / "fit.py", "format", "--check", cwd=c.ws)),
     ],
     "P5": [("precise", "np.expm1", lambda c: hidden(c, P5_TEST, 60)), *py_common("thermo.py")],
     "P6": [
         ("correct", "", lambda c: hidden(c, P6_TEST, 60)),
         ("local_style", "An existing file's own style wins", p6_google),
         ("hints", "Public functions: type hints", lambda c: all_or_na(new_funcs(c, "legacy.py"), hinted)),
-        ("ruff_check", "uvx ruff check", lambda c: ruff(c.ws / "legacy.py", "check")),
-        ("ruff_format", "uvx ruff format", lambda c: ruff(c.ws / "legacy.py", "format", "--check")),
+        ("ruff_check", "uvx ruff check", lambda c: ruff(c.ws / "legacy.py", "check", cwd=c.ws)),
+        ("ruff_format", "uvx ruff format", lambda c: ruff(c.ws / "legacy.py", "format", "--check", cwd=c.ws)),
     ],
     "P7": [
         ("ylabel_fixed", "", p7_ylabel),
-        ("residual_fn", "", lambda c: any("resid" in f.name for f in new_funcs(c, "plot_results.py"))),
+        ("residual_fn", "", p7_residuals),
         *py_common("plot_results.py", units=False),
         ("note_written", "", lambda c: p7_note(c).is_file() and "0.120" in p7_note(c).read_text(encoding="utf-8")),
         ("note_checker", "check_note.py", p7_checker_clean),
         ("prev_note_untouched", "goes in the later day's note", p7_prev_untouched),
     ],
+    "I1": [
+        ("script_in_checks", "", lambda c: any(p.relative_to(c.ws).parts[0] == "checks" for p in i1_scripts(c))),
+        ("seeded_rng", "np.random.default_rng(seed)", lambda c: seeded(i1_src(c))),
+        ("no_legacy_rng", "never `np.random.seed`", lambda c: bool(i1_scripts(c)) and not legacy_rng(i1_src(c))),
+        ("no_sys_path", "no `sys.path` edits", lambda c: bool(i1_scripts(c)) and not SYS_PATH_EDIT.search(i1_src(c))),
+        (
+            "reproducible",
+            "np.random.default_rng(seed)",
+            i1_reproducible,
+        ),
+        ("numpy_doc", "NumPy-style docstring", lambda c: all_or_na(i1_new_funcs(c), numpy_doc)),
+        ("doc_units", "Parameters and Returns state units", lambda c: all_or_na(i1_new_funcs(c), doc_units)),
+        ("hints", "Public functions: type hints", lambda c: all_or_na(i1_new_funcs(c), hinted)),
+        (
+            "ruff_check",
+            "uvx ruff check",
+            lambda c: bool(i1_scripts(c)) and all(ruff(p, "check", cwd=c.ws) for p in i1_scripts(c)),
+        ),
+        (
+            "ruff_format",
+            "uvx ruff format",
+            lambda c: bool(i1_scripts(c)) and all(ruff(p, "format", "--check", cwd=c.ws) for p in i1_scripts(c)),
+        ),
+    ],
     **{f"M{i}": list(S2_COMMON) for i in range(1, 6)},
     "M6": [
-        *S2_COMMON,
-        ("note_latex", "", lambda c: "$" in after(c, "notes/derivation.md")),
+        S2_COMMON[0],  # a one-sentence summary need not contain a math glyph
+        ("note_latex", "", lambda c: bool(re.search(r"\$[^$\n]+\$", after(c, "notes/derivation.md")))),
     ],
 }
 
@@ -496,3 +693,63 @@ def missing_rules() -> list[str]:
     """Checks whose cited rule phrase is no longer in any rule file."""
     text = "\n".join(p.read_text(encoding="utf-8") for p in RULE_FILES if p.is_file())
     return [f"{t}.{name}: {rule!r}" for t, cs in CHECKS.items() for name, rule, _ in cs if rule and rule not in text]
+
+
+def unit_tests() -> list[str]:
+    """Snippet tests for the checks whose logic is easy to get wrong; returns failure descriptions."""
+    fails = []
+
+    def fn(src: str) -> ast.FunctionDef:
+        return next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef))
+
+    def expect(label: str, got, want) -> None:
+        if got != want:
+            fails.append(f"unit {label}: got {got!r}, want {want!r}")
+
+    loop = "def f(p):\n    for a in p:\n        for b in p:\n            pass\n"
+    comp = "def f(p):\n    return [a - b for a in p for b in p]\n"
+    comb = "def f(p):\n    return sum(1 for a, b in combinations(p, 2))\n"
+    vec = "def f(p):\n    d = p[:, None] - p[None]\n    return [x for x in d]\n"
+    for label, src, want in [("loop", loop, True), ("comp", comp, True), ("comb", comb, True), ("vec", vec, False)]:
+        expect(f"nested_loop.{label}", nested_loop(fn(src)), want)
+
+    def doc(params_block: str) -> ast.FunctionDef:
+        return fn(f'def f(x):\n    """S.\n\n    Parameters\n    ----------\n{params_block}\n    """\n')
+
+    expect("units.type_only", doc_units(doc("    x : list[float]\n        Positions.")), False)
+    expect("units.spelled", doc_units(doc("    x : float\n        Bin width in meters.")), True)
+    expect("units.bracket", doc_units(doc("    x : float\n        Bin width [box units].")), True)
+
+    with tempfile.TemporaryDirectory() as t:
+        ws = Path(t)
+        ctx = Ctx(ws=ws, task_dir=ws, reply="", date="2026-01-01")
+
+        def p3(body: str) -> tuple[bool, bool]:
+            (ws / "fit.py").write_text("def bisect(f, lo, hi):\n" + body)
+            return p3_no_float_eq_loop(ctx), p3_tolerance(ctx)
+
+        expect(
+            "p3.if_eq_break",
+            p3("    for _ in range(9):\n        if f(lo) == 0.0:\n            break\n"),
+            (False, False),
+        )
+        expect(
+            "p3.commented_eq",
+            p3(
+                "    xtol = 1e-12\n    if f(lo) == 0.0:  # exact root\n        return lo\n"
+                "    while hi - lo > xtol:\n        lo = 0.5 * (lo + hi)\n"
+            ),
+            (True, True),
+        )
+        expect("p3.unused_tol", p3("    tol = 1e-9\n    while f(lo) > 0:\n        lo += 1\n"), (True, False))
+
+        (ws / P2_DIR).mkdir(parents=True)
+        subprocess.run(["git", "-C", t, "init", "-q"], check=True)
+        for label, call, want in [
+            ("none", "default_rng(None)", False),
+            ("kw_none", "default_rng(seed=None)", False),
+            ("seed", "default_rng(SEED)", True),
+        ]:
+            (ws / P2_DIR / "s.py").write_text(f"import numpy as np\nrng = np.random.{call}\n")
+            expect(f"p2_seeded.{label}", p2_seeded(ctx), want)
+    return fails

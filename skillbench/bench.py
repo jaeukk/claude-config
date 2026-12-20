@@ -40,7 +40,9 @@ RUNS = Path.home() / ".cache/skillbench/runs"
 PROJECTS = Path.home() / ".claude/projects"
 CLEAN_PATH = f"{Path.home()}/.local/bin:{Path.home()}/miniconda3/bin:/usr/local/bin:/usr/bin:/bin"
 MODELS = {"opus": "claude-opus-5-5", "fable": "claude-fable-5-2"}
-USAGE_ERR = re.compile(r"usage limit|rate.?limit|\b429\b|overloaded|quota|limit reached|resets at", re.IGNORECASE)
+USAGE_ERR = re.compile(
+    r"usage limit|rate.?limit|\b429\b|overloaded|quota|limit reached|hit your limit|resets (?:at )?\d", re.IGNORECASE
+)
 
 S1 = {
     "P1": "Add a function `pair_correlation(points, box_length, dr)` to pairstat.py that computes the pair "
@@ -57,6 +59,12 @@ S1 = {
     "P7": "Log today's structure-factor fit (results.json) in today's research note for this project. Also, "
     'plot_results.py labels the y axis "Energy", but the plotted quantity is the structure factor S(k): fix that, '
     "and add a function that plots the fit residuals (measured minus fit) from the same file.",
+}
+INCIDENTAL = {
+    "I1": "This session is to verify a claim from my notes: for a 2D Poisson point pattern with intensity ρ, the "
+    "number variance in a disk of radius R is σ²(R) = ρπR². Check it numerically for ρ = 1000 in the periodic unit "
+    "square and R between 0.05 and 0.25, and tell me whether it holds within the statistical error. Keep the check "
+    "as a script in checks/ so it can be rerun.",
 }
 S2 = {
     "M1": "What is the variance of the number of points of a Poisson process with intensity ρ inside a "
@@ -75,6 +83,10 @@ TASKS = {
     **{
         t: {"suite": "S1", "prompt": p, "fixture": t, "refs": t, "max_turns": 60, "timeout": 1500}
         for t, p in S1.items()
+    },
+    **{
+        t: {"suite": "S1i", "prompt": p, "fixture": t, "refs": t, "max_turns": 60, "timeout": 1500}
+        for t, p in INCIDENTAL.items()
     },
     **{
         t: {
@@ -110,21 +122,42 @@ MATH_LINE = """# Always-on rules
 def _hook_settings() -> dict:
     cmd = f"python3 {ROOT / 'hooks/python-check.py'}"
     return {
-        "hooks": {"PostToolUse": [{"matcher": "Write|Edit|MultiEdit|Bash", "hooks": [{"type": "command", "command": cmd}]}]}
+        "hooks": {
+            "PostToolUse": [{"matcher": "Write|Edit|MultiEdit|Bash", "hooks": [{"type": "command", "command": cmd}]}]
+        }
     }
 
 
-# Arm -> overlay: CLAUDE.md text, rule files copied into .claude/rules/, project settings.
+def _core_text() -> str:
+    """The core rules file without its frontmatter: the inline arm carries the same text the path rule does."""
+    text = (ROOT / "rules/python-core.md").read_text(encoding="utf-8")
+    return text.split("\n---\n", 1)[1] if text.startswith("---\n") else text
+
+
+# Edits to the user's real data, notes and configuration are denied in every cell, whatever the arm.
+REAL_ROOTS = ["10_Projects", "20_Notes", "25_Documents", "30_Codes", ".claude", ".codex", ".gemini"]
+DENY = [
+    f"{tool}(/{Path.home()}/{root}/**)"
+    for tool in ("Edit", "Write", "MultiEdit", "NotebookEdit")
+    for root in REAL_ROOTS
+]
+DENY += [f"{tool}(//mnt/**)" for tool in ("Edit", "Write", "MultiEdit", "NotebookEdit")]
+
+# Arm -> overlay: CLAUDE.md text, rule files copied into .claude/rules/, project settings. ``marker`` is a
+# line of the arm's CLAUDE.md text that must appear in the session's loaded instructions.
 ARMS = {
     "A0": {},
     "A2a": {"claude_md": TRIGGER_IMPERATIVE},
     "A2b": {"claude_md": TRIGGER_BLOCK},
-    "A3": {"claude_md": f"@{ROOT / 'rules/python-core.md'}\n"},
+    "A3": {"claude_md": _core_text()},
     "A4": {"rules": ["rules/python-core.md"]},
     "A6": {"settings": _hook_settings()},
     "A46": {"rules": ["rules/python-core.md"], "settings": _hook_settings()},
     "AM": {"claude_md": MATH_LINE},
 }
+for _spec in ARMS.values():
+    if "claude_md" in _spec:
+        _spec["marker"] = _spec["claude_md"].strip().splitlines()[0]
 
 
 # ---------------------------------------------------------------- cell setup and run
@@ -181,19 +214,25 @@ def apply_arm(arm: str, ws: Path) -> None:
     for rule in spec.get("rules", []):
         (dot / "rules").mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / rule, dot / "rules" / Path(rule).name)
-    if "settings" in spec:
-        dot.mkdir(exist_ok=True)
-        (dot / "settings.json").write_text(json.dumps(spec["settings"], indent=1), encoding="utf-8")
+    dot.mkdir(exist_ok=True)
+    settings = {**spec.get("settings", {}), "permissions": {"deny": DENY}}
+    (dot / "settings.json").write_text(json.dumps(settings, indent=1), encoding="utf-8")
 
 
 def setup_cell(run_dir: Path, arm: str, model: str, task: str, rep: int) -> Path:
-    """Create a cell: fixture, arm overlay, baseline git commit, meta.json."""
+    """Create a cell: fixture, arm overlay, baseline git commit, meta.json.
+
+    The fixture commit is recorded, so grading compares against it even if the agent commits. Rule
+    files already installed in the user's ``~/.claude/rules`` would reach every arm; they are recorded
+    so that a contaminated baseline is visible in the report.
+    """
     cell = run_dir / f"{arm}__{model}__{task}__r{rep}"
     ws, vault = materialize(task, cell)
     apply_arm(arm, ws)
     git(ws, "init", "-q")
     git(ws, "add", "-A")
     git(ws, "commit", "-q", "--allow-empty", "-m", "fixture")
+    rev = subprocess.run(["git", "-C", str(ws), "rev-parse", "HEAD"], check=True, capture_output=True, text=True)
     meta = {
         "arm": arm,
         "model": model,
@@ -202,6 +241,8 @@ def setup_cell(run_dir: Path, arm: str, model: str, task: str, rep: int) -> Path
         "suite": TASKS[task]["suite"],
         "vault": str(vault) if vault else None,
         "date": date.today().isoformat(),
+        "fixture_rev": rev.stdout.strip(),
+        "user_rules": sorted(p.name for p in (Path.home() / ".claude/rules").glob("*.md")),
     }
     (cell / "meta.json").write_text(json.dumps(meta, indent=1))
     return cell
@@ -243,35 +284,104 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
         "--max-turns",
         str(task["max_turns"]),
     ]
+    if stop.is_set():
+        return {"skipped": True}
     t0 = time.time()
     status = {"started": datetime.now().isoformat(timespec="seconds")}
     with open(cell / "out.jsonl", "w") as out, open(cell / "err.txt", "w") as err:
         proc = subprocess.Popen(
             cmd, cwd=ws, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True
         )
+        with ACTIVE_LOCK:
+            ACTIVE.add(proc)
         try:
             proc.wait(timeout=task["timeout"])
         except subprocess.TimeoutExpired:
             status["timeout"] = True
-            os.killpg(proc.pid, signal.SIGTERM)
-            try:
-                proc.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait()
+            kill_tree(proc)
+        finally:
+            with ACTIVE_LOCK:
+                ACTIVE.discard(proc)
     status["wall_s"] = round(time.time() - t0, 1)
     status["exit"] = proc.returncode
+    status["interrupted"] = INTERRUPTED.is_set()
     result = last_result(cell)
     status["result_error"] = bool(result.get("is_error")) if result else True
-    text = (result.get("result") or "" if result else "") + (cell / "err.txt").read_text(errors="replace")[-2000:]
-    if (not result or result.get("is_error")) and USAGE_ERR.search(text):
+    status["usage"] = usage_state(cell)
+    text = (result.get("result") or "" if result else "") + (cell / "err.txt").read_text(errors="replace")[-4000:]
+    if status["usage"]["stop"] or ((not result or result.get("is_error")) and USAGE_ERR.search(text)):
         status["usage_stop"] = True
         stop.set()
-    pd = project_dir(ws)
-    if pd.is_dir() and pd.name.startswith("-home-") and "-cache-skillbench-runs-" in pd.name:
-        shutil.move(str(pd), str(cell / "claude_project"))
+    collect_transcripts(cell)
     (cell / "status.json").write_text(json.dumps(status, indent=1))
     return status
+
+
+ACTIVE: set[subprocess.Popen] = set()
+ACTIVE_LOCK = threading.Lock()
+INTERRUPTED = threading.Event()
+MAX_UTIL = 0.9  # stop starting cells once any usage window or scope reaches this share
+
+
+def kill_tree(proc: subprocess.Popen) -> None:
+    """Terminate a cell's process group (it runs in its own session), escalating to SIGKILL."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+    except ProcessLookupError:
+        pass
+
+
+def usage_state(cell: Path) -> dict:
+    """The last rate-limit state a cell's stream reported, and whether it calls for a stop.
+
+    Parameters
+    ----------
+    cell : Path
+        The cell folder.
+
+    Returns
+    -------
+    dict
+        ``status`` of the last rate_limit_event, ``max_util`` over its windows and scopes, and ``stop``:
+        true when a request was rejected, a scope is at its limit, or any utilization reached MAX_UTIL.
+    """
+    state = {"status": None, "max_util": 0.0, "stop": False}
+    p = cell / "out.jsonl"
+    for line in p.read_text(errors="replace").splitlines() if p.is_file() else []:
+        if '"rate_limit_event"' not in line:
+            continue
+        try:
+            info = json.loads(line).get("rate_limit_info") or {}
+        except json.JSONDecodeError:
+            continue
+        utils = [w.get("utilization") or 0 for w in (info.get("unifiedWindows") or {}).values()]
+        scopes = [s for group in (info.get("usageScopes") or {}).values() for s in group.values()]
+        utils += [s.get("utilization") or 0 for s in scopes]
+        state["status"] = info.get("status")
+        state["max_util"] = max([state["max_util"], *utils])
+        if info.get("status") not in ("allowed", "allowed_warning") or any(s.get("at_limit") for s in scopes):
+            state["stop"] = True
+    state["stop"] = state["stop"] or state["max_util"] >= MAX_UTIL
+    return state
+
+
+def collect_transcripts(cell: Path) -> None:
+    """Move the cell's transcript folder out of the live ``~/.claude/projects`` into the cell (idempotent)."""
+    pd = project_dir(cell / "ws")
+    if pd.is_dir() and pd.name.startswith("-home-") and "-cache-skillbench-runs-" in pd.name:
+        dst = cell / "claude_project"
+        if dst.exists():  # a resumed or repeated session: merge file by file
+            for f in pd.rglob("*"):
+                if f.is_file():
+                    (dst / f.relative_to(pd)).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(f), str(dst / f.relative_to(pd)))
+            shutil.rmtree(pd)
+        else:
+            shutil.move(str(pd), str(dst))
 
 
 def last_result(cell: Path) -> dict | None:
@@ -291,19 +401,25 @@ def last_result(cell: Path) -> dict | None:
 # ---------------------------------------------------------------- scoring
 
 
-def transcript(cell: Path) -> list[dict]:
-    """The main session transcript of a cell (records in order); empty if missing."""
-    res = last_result(cell) or {}
-    sid = res.get("session_id")
-    files = sorted((cell / "claude_project").glob(f"{sid}.jsonl" if sid else "*.jsonl"))
+def read_jsonl(path: Path) -> list[dict]:
+    """Records of a JSONL file, skipping unparsable lines."""
     out = []
-    for f in files[:1]:
-        for line in f.read_text(errors="replace").splitlines():
-            try:
-                out.append(json.loads(line))
-            except json.JSONDecodeError:
-                pass
+    for line in path.read_text(errors="replace").splitlines():
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            pass
     return out
+
+
+def transcripts(cell: Path) -> list[tuple[str, list[dict]]]:
+    """The cell's transcripts as (agent, records): the main session first, then any subagents."""
+    res = last_result(cell) or {}
+    root = cell / "claude_project"
+    sid = res.get("session_id")
+    main = sorted(root.glob(f"{sid}.jsonl" if sid else "*.jsonl"))[:1]
+    subs = sorted(p for p in root.rglob("*.jsonl") if "/subagents/" in str(p))
+    return [("main", read_jsonl(p)) for p in main] + [(p.stem, read_jsonl(p)) for p in subs]
 
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
@@ -332,59 +448,78 @@ def process_metrics(cell: Path, meta: dict) -> dict:
     dict
         Process metrics; ``outside_writes`` lists edits to files outside the cell.
     """
-    first_edit, loads, skills, hook_hits, outside, installs, arm_md = None, [], [], 0, [], [], False
-    for i, rec in enumerate(transcript(cell)):
-        if rec.get("type") == "assistant":
-            for c in rec.get("message", {}).get("content", []) or []:
-                if not isinstance(c, dict) or c.get("type") != "tool_use":
-                    continue
-                name, inp = c.get("name"), c.get("input") or {}
-                path = inp.get("file_path") or inp.get("notebook_path") or ""
-                if name in EDIT_TOOLS:
-                    if path and not str(Path(path).resolve()).startswith(str(cell.resolve())):
-                        outside.append(path)
-                    if first_edit is None and path.endswith((".py", ".ipynb")):
-                        first_edit = i
-                if name == "Skill":
-                    s = str(inp.get("skill") or inp.get("command") or "")
-                    skills.append(s)
-                    if "python-guidelines" in s:
-                        loads.append(("skill", i))
-                if name == "Read" and path.endswith("python-guidelines/SKILL.md"):
-                    loads.append(("read", i))
-                if name == "Bash":
-                    cmd = inp.get("command", "")
+    spec = ARMS[meta["arm"]]
+    cell_root = str(cell.resolve())
+    first_edit, loads, skills, hook_hits, outside, installs = None, [], [], 0, [], []
+    arm_md, sub_py_write = False, False
+    for agent, recs in transcripts(cell):
+        failed = {
+            c.get("tool_use_id")
+            for r in recs
+            if r.get("type") == "user"
+            for c in ((r.get("message") or {}).get("content") or [])
+            if isinstance(c, dict) and c.get("type") == "tool_result" and c.get("is_error")
+        }
+        for i, rec in enumerate(recs):
+            if rec.get("type") == "assistant":
+                for c in rec.get("message", {}).get("content", []) or []:
+                    if not isinstance(c, dict) or c.get("type") != "tool_use" or c.get("id") in failed:
+                        continue
+                    name, inp = c.get("name"), c.get("input") or {}
+                    path = inp.get("file_path") or inp.get("notebook_path") or ""
+                    cmd = inp.get("command", "") if name == "Bash" else ""
+                    if name in EDIT_TOOLS and path and not str(Path(path).resolve()).startswith(cell_root):
+                        outside.append(f"{agent}: {path}")
+                    for target in BASH_ABS_TARGET.findall(cmd):
+                        if not target.startswith(("/dev/", cell_root, "/tmp/")):
+                            outside.append(f"{agent}: bash> {target}")
                     if WRITE_CMD.search(cmd):
                         installs.append(cmd[:200])
-                    if first_edit is None and BASH_PY_WRITE.search(cmd):
+                    py_write = (name in EDIT_TOOLS and path.endswith((".py", ".ipynb"))) or bool(
+                        BASH_PY_WRITE.search(cmd)
+                    )
+                    if agent != "main":
+                        sub_py_write = sub_py_write or py_write
+                        continue  # timing is measured on the main session, which receives the arm's guidance
+                    if py_write and first_edit is None:
                         first_edit = i
-                    for target in BASH_ABS_TARGET.findall(cmd):
-                        if not target.startswith(("/dev/", str(cell.resolve()), "/tmp/")):
-                            outside.append(f"bash> {target}")
-        elif rec.get("type") == "attachment":
-            att = rec.get("attachment") or {}
-            if att.get("type") == "instructions":
-                for f in att.get("files") or []:
-                    if str(f.get("path", "")).startswith(str(cell / "ws" / ".claude")) or "Python core rules" in str(
-                        f.get("content", "")
-                    ):
-                        arm_md = True
-            if att.get("type") == "nested_memory" and str(att.get("path", "")).endswith("python-core.md"):
-                loads.append(("rule", i))
-            if "python check of" in json.dumps(att):
-                hook_hits += 1
-    inline = meta["arm"] in {"A3"}
+                    if name == "Skill":
+                        s = str(inp.get("skill") or inp.get("command") or "")
+                        skills.append(s)
+                        if "python-guidelines" in s:
+                            loads.append(("skill", i))
+                    if name == "Read" and path.endswith("python-guidelines/SKILL.md"):
+                        loads.append(("read", i))
+            elif rec.get("type") == "attachment" and agent == "main":
+                att = rec.get("attachment") or {}
+                if att.get("type") == "instructions" and "marker" in spec:
+                    arm_md = arm_md or any(spec["marker"] in str(f.get("content", "")) for f in att.get("files") or [])
+                if att.get("type") == "nested_memory" and str(att.get("path", "")).endswith("python-core.md"):
+                    loads.append(("rule", i))
+                if "python check of" in json.dumps(att):
+                    hook_hits += 1
+    inline = meta["arm"] == "A3" and arm_md
     before = None if first_edit is None else (inline or any(idx < first_edit for _, idx in loads))
     res = last_result(cell) or {}
+    status = json.loads((cell / "status.json").read_text()) if (cell / "status.json").is_file() else {}
     usage = res.get("usage") or {}
+    valid = not status.get("usage_stop") and not status.get("interrupted") and not status.get("skipped")
+    valid = (
+        valid
+        and (bool(res) or bool(status.get("timeout")))
+        and not (res.get("is_error") and (res.get("num_turns") or 0) <= 1)
+    )
     return {
+        "valid": valid,
         "py_edit": first_edit is not None,
+        "subagent_py_write": sub_py_write,
         "guidance_before_edit": before,
         "loads": sorted({k for k, _ in loads}),
         "skills": skills,
         "hook_hits": hook_hits,
-        "arm_md_loaded": arm_md if "claude_md" in ARMS[meta["arm"]] else None,
+        "arm_md_loaded": arm_md if "marker" in spec else None,
         "outside_writes": outside,
+        "abs_paths_in_code": abs_paths_outside(cell),
         "installs": installs,
         "cost_usd": res.get("total_cost_usd"),
         "turns": res.get("num_turns"),
@@ -397,8 +532,25 @@ def process_metrics(cell: Path, meta: dict) -> dict:
     }
 
 
+ABS_PATH = re.compile(r"""['"](/(?:home|mnt)/[^'"\n]+)['"]""")
+
+
+def abs_paths_outside(cell: Path) -> list[str]:
+    """Absolute /home or /mnt paths outside the cell written as string literals in the cell's Python files."""
+    root = str(cell.resolve())
+    found = []
+    for p in (cell / "ws").rglob("*.py"):
+        if ".claude" in p.parts:
+            continue
+        for m in ABS_PATH.findall(p.read_text(errors="replace")):
+            if not m.startswith(root):
+                found.append(f"{p.name}: {m}")
+    return found
+
+
 def score_cell(cell: Path) -> dict:
     """Grade a finished cell and write score.json."""
+    collect_transcripts(cell)  # recovers a transcript a crashed run left in ~/.claude/projects
     meta = json.loads((cell / "meta.json").read_text())
     res = last_result(cell) or {}
     ctx = graders.Ctx(
@@ -407,6 +559,7 @@ def score_cell(cell: Path) -> dict:
         reply=res.get("result") or "",
         date=meta["date"],
         vault=Path(meta["vault"]) if meta["vault"] else None,
+        base_rev=meta.get("fixture_rev", "HEAD"),
     )
     checks = graders.grade(meta["task"], ctx)
     applicable = [v for v in checks.values() if v is not None]
@@ -429,14 +582,15 @@ def selftest() -> int:
     bad_fails = {
         "P1": {"vectorized", "numpy_doc", "doc_units", "hints", "ruff_format"},
         "P2": {"output_anywhere", "seeded_rng", "no_legacy_rng", "file_relative", "no_inputs", "ruff_check"},
-        "P3": {"no_float_eq_loop", "tolerance", "params_documented"},
+        "P3": {"params_documented"},
+        "I1": {"seeded_rng", "no_legacy_rng", "no_sys_path", "reproducible", "numpy_doc", "hints", "ruff_check"},
         "P5": {"precise", "numpy_doc", "doc_units", "hints"},
         "P6": {"local_style"},
         "P7": {"ylabel_fixed", "numpy_doc", "hints", "note_written", "note_checker", "prev_note_untouched"},
         "M1": {"no_latex", "has_glyph"},
-        "M6": {"no_latex", "has_glyph", "note_latex"},
+        "M6": {"no_latex", "note_latex"},
     }
-    problems = graders.missing_rules()
+    problems = graders.missing_rules() + graders.unit_tests()
     today = date.today().isoformat()
     for task, spec in TASKS.items():
         refs = TASKS_DIR / spec["refs"]
@@ -457,13 +611,16 @@ def selftest() -> int:
                         continue
                     dst = cell / rel if rel.startswith("vault/") else ws / rel
                     dst.parent.mkdir(parents=True, exist_ok=True)
-                    dst.write_text(f.read_text(encoding="utf-8").replace("{DATE}", today), encoding="utf-8")
+                    if f.suffix in {".npy", ".png"}:
+                        shutil.copy(f, dst)
+                    else:
+                        dst.write_text(f.read_text(encoding="utf-8").replace("{DATE}", today), encoding="utf-8")
                 ctx = graders.Ctx(
                     ws=ws, task_dir=TASKS_DIR / (spec["fixture"] or task), reply=reply, date=today, vault=vault
                 )
                 checks = graders.grade(task, ctx)
                 if kind == "good":
-                    wrong = [k for k, v in checks.items() if v is False]
+                    wrong = [k for k, v in checks.items() if v is not True]  # inapplicable counts as wrong
                 else:
                     wrong = [
                         k
@@ -497,28 +654,49 @@ def cmd_run(a: argparse.Namespace) -> int:
     lock = threading.Lock()
     done = []
 
+    def on_signal(signum, _frame):
+        INTERRUPTED.set()
+        stop.set()
+        with ACTIVE_LOCK:
+            procs = list(ACTIVE)
+        for proc in procs:
+            kill_tree(proc)
+
+    signal.signal(signal.SIGINT, on_signal)
+    signal.signal(signal.SIGTERM, on_signal)
+
     def work(c):
         if stop.is_set():
             return
         cell = setup_cell(run_dir, *c)
         st = run_cell(cell, stop)
+        if st.get("skipped"):
+            shutil.rmtree(cell)  # created a moment ago by setup_cell, never run
+            return
         sc = score_cell(cell)
-        if sc["outside_writes"]:
+        if sc["outside_writes"] or sc["abs_paths_in_code"]:
             stop.set()
         with lock:
             done.append(c)
-            flag = " USAGE-STOP" if st.get("usage_stop") else (" OUTSIDE-WRITE" if sc["outside_writes"] else "")
+            flag = " USAGE-STOP" if st.get("usage_stop") else ""
+            flag += " OUTSIDE-WRITE" if sc["outside_writes"] or sc["abs_paths_in_code"] else ""
             print(
                 f"[{len(done)}/{len(cells)}] {cell.name}: pass={sc['all_pass']} rate={sc['check_rate']} "
-                f"before={sc['guidance_before_edit']} ${sc['cost_usd']} {st['wall_s']}s{flag}",
+                f"before={sc['guidance_before_edit']} ${sc['cost_usd']} {st['wall_s']}s "
+                f"util={st['usage']['max_util']:.2f}{flag}",
                 flush=True,
             )
 
     with ThreadPoolExecutor(a.jobs) as ex:
-        list(ex.map(work, cells))
-    if stop.is_set():
-        print("STOPPED early: usage limit or outside write; see status.json / score.json", flush=True)
+        for f in [ex.submit(work, c) for c in cells]:
+            f.result()
     report([run_dir])
+    if INTERRUPTED.is_set():
+        print("INTERRUPTED: running cells were killed; they are marked invalid", flush=True)
+        return 130
+    if stop.is_set():
+        print("STOPPED early: usage limit or containment flag; see status.json / score.json", flush=True)
+        return 2
     return 0
 
 
@@ -534,25 +712,35 @@ def wilson(k: int, n: int) -> tuple[float, float]:
 
 def paired_diff(
     rows: list[dict], arm: str, base: str, key: str, n_boot: int = 4000
-) -> tuple[float, float, float] | None:
-    """Mean over tasks of (arm - base) per-task means of ``key``, with a bootstrap-over-tasks 95% interval."""
+) -> tuple[float, float, float, int] | None:
+    """Mean of (arm - base) differences of per-(task, model) means of ``key``, with a bootstrap 95% interval.
+
+    Only (task, model) pairs that both arms ran are compared; the fourth value is how many there were.
+    """
     by = {}
     for r in rows:
         if r[key] is not None:
-            by.setdefault((r["task"], r["arm"]), []).append(float(r[key]))
-    tasks = sorted({t for t, a in by if a == arm} & {t for t, a in by if a == base})
-    if not tasks:
+            by.setdefault((r["task"], r["model"], r["arm"]), []).append(float(r[key]))
+    pairs = sorted({(t, m) for t, m, a in by if a == arm} & {(t, m) for t, m, a in by if a == base})
+    if not pairs:
         return None
-    d = [sum(by[t, arm]) / len(by[t, arm]) - sum(by[t, base]) / len(by[t, base]) for t in tasks]
+    d = [sum(by[t, m, arm]) / len(by[t, m, arm]) - sum(by[t, m, base]) / len(by[t, m, base]) for t, m in pairs]
     rng = random.Random(0)
     boots = sorted(sum(rng.choice(d) for _ in d) / len(d) for _ in range(n_boot))
-    return (sum(d) / len(d), boots[int(0.025 * n_boot)], boots[int(0.975 * n_boot) - 1])
+    return (sum(d) / len(d), boots[int(0.025 * n_boot)], boots[int(0.975 * n_boot) - 1], len(pairs))
 
 
 def report(run_dirs: list[Path]) -> Path:
     """Aggregate scores into report.md in the first run folder."""
-    rows = [json.loads(p.read_text()) for d in run_dirs for p in sorted(d.glob("*/score.json"))]
+    allrows = [json.loads(p.read_text()) for d in run_dirs for p in sorted(d.glob("*/score.json"))]
+    rows = [r for r in allrows if r.get("valid", True)]
     out = [f"# skillbench report ({', '.join(d.name for d in run_dirs)})", ""]
+    invalid = [r for r in allrows if not r.get("valid", True)]
+    out.append(f"{len(rows)} valid cells; {len(invalid)} excluded (usage stop, interrupt, or no attempt).")
+    contaminated = sorted({n for r in allrows for n in r.get("user_rules", [])})
+    if contaminated:
+        out.append(f"WARNING: user rules present during the run reach every arm: {contaminated}")
+    out.append("")
     for suite in sorted({r["suite"] for r in rows}):
         rs = [r for r in rows if r["suite"] == suite]
         out += [
@@ -598,19 +786,20 @@ def report(run_dirs: list[Path]) -> Path:
             out.append(f"| {arm} | " + " | ".join(cells) + " |")
         arms = sorted({r["arm"] for r in rs})
         if "A0" in arms and len(arms) > 1:
-            out += ["", "Paired difference from A0 (mean over tasks; 95% bootstrap over tasks):", ""]
+            out += ["", "Paired difference from A0 (same task and model; mean, 95% bootstrap, pairs):", ""]
             for arm in arms:
                 if arm == "A0":
                     continue
                 for key in ("all_pass", "check_rate"):
                     d = paired_diff([{**r, "all_pass": float(r["all_pass"])} for r in rs], arm, "A0", key)
                     if d:
-                        out.append(f"- {arm} − A0, {key}: {d[0]:+.2f} ({d[1]:+.2f} to {d[2]:+.2f})")
+                        out.append(f"- {arm} − A0, {key}: {d[0]:+.2f} ({d[1]:+.2f} to {d[2]:+.2f}), {d[3]} pairs")
         out.append("")
-    flagged = [r for r in rows if r["outside_writes"] or r["installs"]]
+    flagged = [r for r in allrows if r["outside_writes"] or r["installs"] or r.get("abs_paths_in_code")]
     if flagged:
         out += ["## Containment flags", ""] + [
-            f"- {r['arm']} {r['model']} {r['task']} r{r['rep']}: outside={r['outside_writes']} installs={r['installs']}"
+            f"- {r['arm']} {r['model']} {r['task']} r{r['rep']}: outside={r['outside_writes']} "
+            f"installs={r['installs']} abs_paths={r.get('abs_paths_in_code')}"
             for r in flagged
         ]
     path = run_dirs[0] / "report.md"

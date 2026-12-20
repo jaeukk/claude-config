@@ -174,7 +174,9 @@ def scan_claude(path: str) -> Session:
                             _action(
                                 s,
                                 i,
-                                path=os.path.join(d.get("cwd") or s.cwd or "/", target),
+                                path=os.path.normpath(
+                                    os.path.join(d.get("cwd") or s.cwd or "/", target)
+                                ),
                             )
                     else:
                         _action(s, i, tool=name)
@@ -309,7 +311,12 @@ def main() -> None:
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
 
-    claude = sorted(str(p) for p in (HOME / ".claude/projects").glob("**/*.jsonl"))
+    claude = sorted(
+        str(p)
+        for p in (HOME / ".claude/projects").glob("**/*.jsonl")
+        if "-cache-skillbench-"
+        not in p.parts[len((HOME / ".claude/projects").parts)]  # benchmark cells
+    )
     codex = sorted(str(p) for p in (HOME / ".codex/sessions").glob("*/*/*/*.jsonl"))
     agy = sorted(
         str(p) for p in (HOME / ".gemini/antigravity-cli/conversations").glob("*.db")

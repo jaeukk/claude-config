@@ -39,21 +39,25 @@ def edited_ranges(tool: str, inp: dict, text: str) -> list[tuple[int, int]] | No
     Returns
     -------
     list of (int, int) or None
-        Ranges of written lines, or None when the whole file counts as written.
+        Ranges of written lines, or None when the whole file counts as written. A deletion writes no
+        lines; a replacement text that occurs more than once (without replace_all) cannot be placed
+        and is skipped, so the hook stays silent rather than report on code the edit did not write.
     """
     if tool == "Write":
         return None
-    news = (
-        [e.get("new_string", "") for e in inp.get("edits", [])] if tool == "MultiEdit" else [inp.get("new_string", "")]
-    )
+    edits = inp.get("edits", []) if tool == "MultiEdit" else [inp]
     ranges = []
-    for new in filter(None, news):
-        start = text.find(new)
-        while start != -1:
+    for e in edits:
+        new = e.get("new_string", "")
+        if not new:
+            continue
+        starts = [i for i in range(len(text)) if text.startswith(new, i)] if new.strip() else []
+        if len(starts) > 1 and not e.get("replace_all"):
+            continue
+        for start in starts:
             first = text.count("\n", 0, start) + 1
             ranges.append((first, first + new.count("\n")))
-            start = text.find(new, start + len(new))
-    return ranges or None
+    return ranges
 
 
 def touched(node: ast.AST, ranges: list[tuple[int, int]] | None) -> bool:
@@ -69,7 +73,8 @@ def ast_findings(tree: ast.AST, ranges: list[tuple[int, int]] | None) -> list[st
     out = []
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.name.startswith("_"):
-            if touched(node, ranges) and ast.get_docstring(node) is None:
+            defined_here = ranges is None or any(a <= node.lineno <= b for a, b in ranges)
+            if defined_here and ast.get_docstring(node) is None:
                 out.append(f"line {node.lineno}: public function `{node.name}` has no docstring")
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and touched(node, ranges):
             f = node.func
@@ -89,13 +94,14 @@ def ast_findings(tree: ast.AST, ranges: list[tuple[int, int]] | None) -> list[st
                 and base.attr == "path"
                 and isinstance(base.value, ast.Name)
                 and base.value.id == "sys"
+                and f.attr in {"append", "insert", "extend"}
             ):
                 out.append(f"line {node.lineno}: `sys.path.{f.attr}`; install the module with `pip install -e` instead")
     return out
 
 
-def ruff_findings(path: Path, ranges: list[tuple[int, int]] | None) -> list[str]:
-    """Ruff check findings inside the written lines; empty when ruff is unavailable."""
+def ruff_findings(path: Path, ranges: list[tuple[int, int]] | None, syntax_only: bool = False) -> list[str]:
+    """Ruff check findings inside the written lines (or only syntax errors, anywhere); empty without ruff."""
     exe = shutil.which("uvx")
     cmd = [exe, "ruff"] if exe else ([shutil.which("ruff")] if shutil.which("ruff") else None)
     if not cmd:
@@ -114,7 +120,10 @@ def ruff_findings(path: Path, ranges: list[tuple[int, int]] | None) -> list[str]
     out = []
     for it in items:
         row = it["location"]["row"]
-        if ranges is None or any(a <= row <= b for a, b in ranges):
+        if syntax_only:
+            if it.get("code") in (None, "invalid-syntax"):  # ruff's label for a syntax error
+                out.append(f"line {row}: {it['message']}")
+        elif ranges is None or any(a <= row <= b for a, b in ranges):
             out.append(f"line {row}: ruff {it['code']} {it['message']}")
     return out
 
@@ -169,12 +178,18 @@ def main() -> None:
             continue
         try:
             text = path.read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            continue
+        try:
             tree = ast.parse(text)
-        except (OSError, SyntaxError, ValueError):
+        except SyntaxError:  # report the syntax error itself; the other checks need a parse
+            found = ruff_findings(path, None, syntax_only=True)
+            if found:
+                report.append(f"python check of {path}:\n" + "\n".join(f"- {x}" for x in found))
             continue
         ranges = bash_ranges(tree, cmd) if cmd is not None else edited_ranges(tool, inp, text)
-        if cmd is not None and not ranges:
-            continue  # a shell edit that wrote no function definition: the written lines are unknown
+        if ranges is not None and not ranges:
+            continue  # nothing placeable was written (a deletion, or a shell edit without a definition)
         found = ast_findings(tree, ranges) + ruff_findings(path, ranges)
         if found:
             report.append(f"python check of {path} (lines this edit wrote):\n" + "\n".join(f"- {x}" for x in found))
