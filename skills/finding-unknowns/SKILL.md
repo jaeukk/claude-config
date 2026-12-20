@@ -1,6 +1,7 @@
 ---
 name: finding-unknowns
 description: Surface material unknowns before costly or hard-to-reverse work — the gap between what was asked for and what the work actually requires. Use when invoked as /finding-unknowns, when the user asks for a blindspot pass or says "what am I missing" about a technical task, or when an unresolved choice would materially change the physics, data model, interface, success criteria, or an expensive/irreversible action (a long HPC job, a migration, a design commitment). Apply only the cheapest technique that closes the gap. "New feature" or "refactor" alone is not sufficient reason. Do not use for well-specified, routine, or mechanical work, or for non-technical "interview me" requests.
+disable-model-invocation: true
 ---
 
 # Finding Your Unknowns

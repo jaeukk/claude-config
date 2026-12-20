@@ -64,6 +64,38 @@ class TriggerTest(unittest.TestCase):
         )
         self.assertNotIn("cpp-guidelines", s.actions)
 
+    def test_rule_load_and_shell_write(self):
+        cwd = "/home/u/10_Projects/x"
+        rule = {
+            "type": "attachment",
+            "timestamp": "2026-12-01T00:00:00Z",
+            "attachment": {
+                "type": "nested_memory",
+                "path": "/home/u/.claude/rules/python-core.md",
+            },
+        }
+        s = sta.scan_claude(
+            self.write(
+                [
+                    {**tool("Bash", command="cat fit.py"), "cwd": cwd},
+                    rule,
+                    {
+                        **tool(
+                            "Bash",
+                            command="cat >> fit.py <<'EOF'\ndef f():\n    pass\nEOF",
+                        ),
+                        "cwd": cwd,
+                    },
+                    tool("Bash", command="python3 fit.py > out.txt"),
+                ]
+            )
+        )
+        self.assertEqual(s.actions["python-guidelines"][0], 2)
+        self.assertEqual(
+            sta.classify(s, "python-guidelines", s.actions["python-guidelines"][0]),
+            ("before", "rule"),
+        )
+
     def test_user_slash_and_scratch_python_ignored(self):
         s = sta.scan_claude(
             self.write(

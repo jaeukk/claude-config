@@ -27,7 +27,9 @@ Everything else under `~/.claude` (credentials, `sessions/`, `projects/`, caches
 
 - **`karpathy-guidelines`** — think-before-coding guidelines (simplicity, surgical changes,
   goal-driven), from [multica-ai/andrej-karpathy-skills](https://github.com/multica-ai/andrej-karpathy-skills)
-  (replaces the earlier `carefulcoding` copy of the same content).
+  (replaces the earlier `carefulcoding` copy of the same content). Typed only on Claude Code
+  (`disable-model-invocation`): it is the multiagent conductor's authoritative copy of these
+  principles, and its few rules that every session needs are in `CLAUDE.md`.
 - **`caveman-skill`** — extreme brevity / code-first output.
 - **`organizer`** — read and reorganize files in the filesystem.
 - **`zotero-obsidian-sync`** — Zotero ↔ Obsidian conventions with per-machine vault-path resolution.

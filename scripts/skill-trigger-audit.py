@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import re
 import sqlite3
 import subprocess
@@ -60,6 +61,12 @@ CODE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
 SLASH = re.compile(r"<command-name>/([\w:.-]+)</command-name>")
 SKILL_READ = re.compile(r"skills/([\w.-]+)/SKILL\.md")
 PATCH_FILE = re.compile(r"\*\*\* (?:Update|Add) File: (.+?)(?:\\n|\n|\"|$)")
+# Files a shell command writes: redirect or tee targets (heredoc appends included).
+SHELL_WRITE = re.compile(
+    r"(?:>>?|\btee\b(?:\s+-a)?)\s*['\"]?([^\s'\"|;&<>()]+\.[A-Za-z]+)\b"
+)
+# Path rules that stand for a skill: loading the rule counts as loading the skill's core.
+RULE_SKILL = {"python-core.md": "python-guidelines", "cpp-core.md": "cpp-guidelines"}
 
 
 @dataclass(slots=True)
@@ -115,6 +122,15 @@ def scan_claude(path: str) -> Session:
     s = Session("claude", "subagent" if "/subagents/" in path else "main", path)
     with open(path, errors="replace") as f:
         for i, line in enumerate(f):
+            if '"nested_memory"' in line:
+                try:
+                    att = json.loads(line).get("attachment") or {}
+                except json.JSONDecodeError:
+                    att = {}
+                skill = RULE_SKILL.get(str(att.get("path", "")).rsplit("/", 1)[-1])
+                if att.get("type") == "nested_memory" and skill:
+                    s.loads.append((i, skill, "rule"))
+                continue
             if '"assistant"' not in line and '"user"' not in line:
                 continue
             try:
@@ -152,7 +168,14 @@ def scan_claude(path: str) -> Session:
                             ),
                         )
                     elif name == "Bash":
-                        _action(s, i, cmd=str(inp.get("command", "")))
+                        cmd = str(inp.get("command", ""))
+                        _action(s, i, cmd=cmd)
+                        for target in SHELL_WRITE.findall(cmd):
+                            _action(
+                                s,
+                                i,
+                                path=os.path.join(d.get("cwd") or s.cwd or "/", target),
+                            )
                     else:
                         _action(s, i, tool=name)
     return s

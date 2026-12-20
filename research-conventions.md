@@ -5,11 +5,8 @@
 
 # Physics Coding Standards
 
-Applies when writing computational-physics code (ported from Roo's `code` mode rules).
-
-- Use **C++23** or **Python**.
-- Use **pyMEEP** / **SMUTHI** for scattering simulations.
-- Write **Doxygen-style** comments for each function.
+Computational physics: C++23 or Python; pyMEEP or SMUTHI for scattering. C++ functions get
+Doxygen comments; public Python functions get NumPy docstrings with units.
 
 # Research-code workflow — code vs generated data
 
