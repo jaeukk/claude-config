@@ -41,6 +41,9 @@ class HookTest(unittest.TestCase):
         self.assertIn("`added` has no docstring", out)
         self.assertNotIn("`old`", out)
 
+    def test_pytest_function_needs_no_docstring(self):
+        self.assertEqual(self.edit("def keep(x):", "def test_keep():\n    assert keep(1) == 1\n\n\ndef keep(x):"), "")
+
     def test_edit_inside_existing_body_is_silent(self):
         self.assertEqual(self.edit("    y = x\n", "    y = 2 * x\n"), "")
 

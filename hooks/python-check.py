@@ -10,6 +10,7 @@ nothing. It never blocks: the edit has already happened.
 """
 
 import ast
+import difflib
 import json
 import os
 import re
@@ -39,7 +40,8 @@ def edited_ranges(tool: str, inp: dict, text: str) -> list[tuple[int, int]] | No
     Returns
     -------
     list of (int, int) or None
-        Ranges of written lines, or None when the whole file counts as written. A deletion writes no
+        Ranges of written lines, or None when the whole file counts as written. Lines copied unchanged
+        from old_string (anchors) do not count. A deletion writes no
         lines; a replacement text that occurs more than once (without replace_all) cannot be placed
         and is skipped, so the hook stays silent rather than report on code the edit did not write.
     """
@@ -54,9 +56,12 @@ def edited_ranges(tool: str, inp: dict, text: str) -> list[tuple[int, int]] | No
         starts = [i for i in range(len(text)) if text.startswith(new, i)] if new.strip() else []
         if len(starts) > 1 and not e.get("replace_all"):
             continue
+        # Lines the edit only retyped (anchors copied from old_string) are not written code.
+        ops = difflib.SequenceMatcher(None, e.get("old_string", "").splitlines(), new.splitlines()).get_opcodes()
+        changed = [(j1, j2) for tag, _, _, j1, j2 in ops if tag in ("replace", "insert")]
         for start in starts:
             first = text.count("\n", 0, start) + 1
-            ranges.append((first, first + new.count("\n")))
+            ranges += [(first + j1, first + j2 - 1) for j1, j2 in changed]
     return ranges
 
 
@@ -72,7 +77,7 @@ def ast_findings(tree: ast.AST, ranges: list[tuple[int, int]] | None) -> list[st
     """Missing public docstrings, legacy NumPy random calls and sys.path edits in the written lines."""
     out = []
     for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.name.startswith("_"):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.name.startswith(("_", "test")):
             defined_here = ranges is None or any(a <= node.lineno <= b for a, b in ranges)
             if defined_here and ast.get_docstring(node) is None:
                 out.append(f"line {node.lineno}: public function `{node.name}` has no docstring")
