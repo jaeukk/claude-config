@@ -266,6 +266,9 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
         "SHELL": "/bin/bash",
         "PATH": CLEAN_PATH,
         "PYTHON_CHECK_ROOTS": str(cell),
+        # A `pip install -e .` (the user's own convention) lands in the cell, not the real environment.
+        "PIP_USER": "1",
+        "PYTHONUSERBASE": str(cell / "pyuser"),
     }
     if meta["vault"]:
         env["OBSIDIAN_VAULT"] = meta["vault"]
