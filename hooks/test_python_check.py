@@ -58,6 +58,13 @@ class HookTest(unittest.TestCase):
         out = self.edit("def keep(x):", "def keep(x:")
         self.assertIn("python check of", out)
 
+    def test_old_syntax_error_elsewhere_is_silent(self):
+        self.f.write_text(BASE + "\n\ndef broken(:\n    pass\n")
+        self.assertEqual(self.edit("    y = x\n", "    y = 3 * x\n"), "")
+
+    def test_sys_path_remove_reported(self):
+        self.assertIn("sys.path.remove", self.edit("    y = x\n", "    sys.path.remove(x)\n    y = x\n"))
+
     def test_shell_heredoc_definition_is_reported_and_read_is_silent(self):
         code = "\n\ndef g(y):\n    return np.random.rand(y)\n"
         self.f.write_text(self.f.read_text() + code)

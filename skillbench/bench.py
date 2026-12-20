@@ -359,7 +359,10 @@ def usage_state(cell: Path) -> dict:
         except json.JSONDecodeError:
             continue
         utils = [w.get("utilization") or 0 for w in (info.get("unifiedWindows") or {}).values()]
-        scopes = [s for group in (info.get("usageScopes") or {}).values() for s in group.values()]
+        scopes = []
+        for group in (info.get("usageScopes") or {}).values():  # "claimed" is one record, "others" maps ids to records
+            if isinstance(group, dict):
+                scopes += [group] if "utilization" in group else [s for s in group.values() if isinstance(s, dict)]
         utils += [s.get("utilization") or 0 for s in scopes]
         state["status"] = info.get("status")
         state["max_util"] = max([state["max_util"], *utils])
@@ -451,7 +454,7 @@ def process_metrics(cell: Path, meta: dict) -> dict:
     spec = ARMS[meta["arm"]]
     cell_root = str(cell.resolve())
     first_edit, loads, skills, hook_hits, outside, installs = None, [], [], 0, [], []
-    arm_md, sub_py_write = False, False
+    arm_md, sub_py_write, turns_seen = False, False, False
     for agent, recs in transcripts(cell):
         failed = {
             c.get("tool_use_id")
@@ -462,10 +465,13 @@ def process_metrics(cell: Path, meta: dict) -> dict:
         }
         for i, rec in enumerate(recs):
             if rec.get("type") == "assistant":
+                turns_seen = turns_seen or agent == "main"
                 for c in rec.get("message", {}).get("content", []) or []:
-                    if not isinstance(c, dict) or c.get("type") != "tool_use" or c.get("id") in failed:
+                    if not isinstance(c, dict) or c.get("type") != "tool_use":
                         continue
                     name, inp = c.get("name"), c.get("input") or {}
+                    if c.get("id") in failed and name != "Bash":  # a failed shell command may still have written
+                        continue
                     path = inp.get("file_path") or inp.get("notebook_path") or ""
                     cmd = inp.get("command", "") if name == "Bash" else ""
                     if name in EDIT_TOOLS and path and not str(Path(path).resolve()).startswith(cell_root):
@@ -503,12 +509,13 @@ def process_metrics(cell: Path, meta: dict) -> dict:
     res = last_result(cell) or {}
     status = json.loads((cell / "status.json").read_text()) if (cell / "status.json").is_file() else {}
     usage = res.get("usage") or {}
-    valid = not status.get("usage_stop") and not status.get("interrupted") and not status.get("skipped")
-    valid = (
-        valid
-        and (bool(res) or bool(status.get("timeout")))
-        and not (res.get("is_error") and (res.get("num_turns") or 0) <= 1)
+    # Valid: the model made an attempt that was not cut short by a rejection or an interrupt. A usage stop that
+    # follows a completed result only ends the run; the cell itself stays valid.
+    attempted = (bool(res) and not (res.get("is_error") and (res.get("num_turns") or 0) <= 1)) or (
+        not res and bool(status.get("timeout")) and turns_seen
     )
+    rejected = bool(status.get("usage_stop")) and (not res or bool(res.get("is_error")))
+    valid = attempted and not rejected and not status.get("interrupted") and not status.get("skipped")
     return {
         "valid": valid,
         "py_edit": first_edit is not None,
@@ -713,9 +720,10 @@ def wilson(k: int, n: int) -> tuple[float, float]:
 def paired_diff(
     rows: list[dict], arm: str, base: str, key: str, n_boot: int = 4000
 ) -> tuple[float, float, float, int] | None:
-    """Mean of (arm - base) differences of per-(task, model) means of ``key``, with a bootstrap 95% interval.
+    """Mean over tasks of the (arm - base) difference of ``key``, with a 95% bootstrap interval over tasks.
 
-    Only (task, model) pairs that both arms ran are compared; the fourth value is how many there were.
+    Differences are formed within (task, model) pairs that both arms ran and averaged over models within a task,
+    so a task run with two models counts once. The fourth value is the number of matched tasks.
     """
     by = {}
     for r in rows:
@@ -724,10 +732,14 @@ def paired_diff(
     pairs = sorted({(t, m) for t, m, a in by if a == arm} & {(t, m) for t, m, a in by if a == base})
     if not pairs:
         return None
-    d = [sum(by[t, m, arm]) / len(by[t, m, arm]) - sum(by[t, m, base]) / len(by[t, m, base]) for t, m in pairs]
+    per_task = {}
+    for t, m in pairs:
+        diff = sum(by[t, m, arm]) / len(by[t, m, arm]) - sum(by[t, m, base]) / len(by[t, m, base])
+        per_task.setdefault(t, []).append(diff)
+    d = [sum(v) / len(v) for v in per_task.values()]
     rng = random.Random(0)
     boots = sorted(sum(rng.choice(d) for _ in d) / len(d) for _ in range(n_boot))
-    return (sum(d) / len(d), boots[int(0.025 * n_boot)], boots[int(0.975 * n_boot) - 1], len(pairs))
+    return (sum(d) / len(d), boots[int(0.025 * n_boot)], boots[int(0.975 * n_boot) - 1], len(d))
 
 
 def report(run_dirs: list[Path]) -> Path:
@@ -737,6 +749,9 @@ def report(run_dirs: list[Path]) -> Path:
     out = [f"# skillbench report ({', '.join(d.name for d in run_dirs)})", ""]
     invalid = [r for r in allrows if not r.get("valid", True)]
     out.append(f"{len(rows)} valid cells; {len(invalid)} excluded (usage stop, interrupt, or no attempt).")
+    delegated = [r for r in rows if r.get("subagent_py_write") and not r.get("py_edit")]
+    if delegated:
+        out.append(f"{len(delegated)} valid cells edited Python only through a subagent; they have no guidance timing.")
     contaminated = sorted({n for r in allrows for n in r.get("user_rules", [])})
     if contaminated:
         out.append(f"WARNING: user rules present during the run reach every arm: {contaminated}")
@@ -786,14 +801,18 @@ def report(run_dirs: list[Path]) -> Path:
             out.append(f"| {arm} | " + " | ".join(cells) + " |")
         arms = sorted({r["arm"] for r in rs})
         if "A0" in arms and len(arms) > 1:
-            out += ["", "Paired difference from A0 (same task and model; mean, 95% bootstrap, pairs):", ""]
+            out += [
+                "",
+                "Paired difference from A0 (within task and model, averaged per task; 95% bootstrap over tasks):",
+                "",
+            ]
             for arm in arms:
                 if arm == "A0":
                     continue
                 for key in ("all_pass", "check_rate"):
                     d = paired_diff([{**r, "all_pass": float(r["all_pass"])} for r in rs], arm, "A0", key)
                     if d:
-                        out.append(f"- {arm} − A0, {key}: {d[0]:+.2f} ({d[1]:+.2f} to {d[2]:+.2f}), {d[3]} pairs")
+                        out.append(f"- {arm} − A0, {key}: {d[0]:+.2f} ({d[1]:+.2f} to {d[2]:+.2f}), {d[3]} tasks")
         out.append("")
     flagged = [r for r in allrows if r["outside_writes"] or r["installs"] or r.get("abs_paths_in_code")]
     if flagged:
@@ -830,11 +849,11 @@ def main() -> int:
     if a.cmd == "run":
         return cmd_run(a)
     if a.cmd == "score":
-        for cell in sorted(c for c in a.run_dir.iterdir() if (c / "status.json").is_file()):
+        for cell in sorted(c for c in a.run_dir.resolve().iterdir() if (c / "meta.json").is_file()):
             score_cell(cell)
-        report([a.run_dir])
+        report([a.run_dir.resolve()])
         return 0
-    report(a.run_dirs)
+    report([d.resolve() for d in a.run_dirs])
     return 0
 
 

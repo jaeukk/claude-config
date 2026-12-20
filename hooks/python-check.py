@@ -99,14 +99,14 @@ def ast_findings(tree: ast.AST, ranges: list[tuple[int, int]] | None) -> list[st
                 and base.attr == "path"
                 and isinstance(base.value, ast.Name)
                 and base.value.id == "sys"
-                and f.attr in {"append", "insert", "extend"}
+                and f.attr in {"append", "insert", "extend", "remove", "pop", "clear"}
             ):
                 out.append(f"line {node.lineno}: `sys.path.{f.attr}`; install the module with `pip install -e` instead")
     return out
 
 
 def ruff_findings(path: Path, ranges: list[tuple[int, int]] | None, syntax_only: bool = False) -> list[str]:
-    """Ruff check findings inside the written lines (or only syntax errors, anywhere); empty without ruff."""
+    """Ruff findings inside the written lines (only syntax errors when ``syntax_only``); empty without ruff."""
     exe = shutil.which("uvx")
     cmd = [exe, "ruff"] if exe else ([shutil.which("ruff")] if shutil.which("ruff") else None)
     if not cmd:
@@ -125,11 +125,9 @@ def ruff_findings(path: Path, ranges: list[tuple[int, int]] | None, syntax_only:
     out = []
     for it in items:
         row = it["location"]["row"]
-        if syntax_only:
-            if it.get("code") in (None, "invalid-syntax"):  # ruff's label for a syntax error
-                out.append(f"line {row}: {it['message']}")
-        elif ranges is None or any(a <= row <= b for a, b in ranges):
-            out.append(f"line {row}: ruff {it['code']} {it['message']}")
+        syntax = it.get("code") in (None, "invalid-syntax")  # ruff's label for a syntax error
+        if (syntax or not syntax_only) and (ranges is None or any(a <= row <= b for a, b in ranges)):
+            out.append(f"line {row}: {it['message']}" if syntax else f"line {row}: ruff {it['code']} {it['message']}")
     return out
 
 
@@ -185,14 +183,16 @@ def main() -> None:
             text = path.read_text(encoding="utf-8")
         except (OSError, ValueError):
             continue
+        ranges = edited_ranges(tool, inp, text) if cmd is None else None
         try:
             tree = ast.parse(text)
-        except SyntaxError:  # report the syntax error itself; the other checks need a parse
-            found = ruff_findings(path, None, syntax_only=True)
+        except SyntaxError:  # report a syntax error inside the written lines; the other checks need a parse
+            found = ruff_findings(path, ranges, syntax_only=True) if cmd is None and ranges != [] else []
             if found:
                 report.append(f"python check of {path}:\n" + "\n".join(f"- {x}" for x in found))
             continue
-        ranges = bash_ranges(tree, cmd) if cmd is not None else edited_ranges(tool, inp, text)
+        if cmd is not None:
+            ranges = bash_ranges(tree, cmd)
         if ranges is not None and not ranges:
             continue  # nothing placeable was written (a deletion, or a shell edit without a definition)
         found = ast_findings(tree, ranges) + ruff_findings(path, ranges)

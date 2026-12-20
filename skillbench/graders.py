@@ -261,11 +261,24 @@ def nested_loop(fn: ast.FunctionDef | None) -> bool | None:
             return True
         if isinstance(n, (ast.For, ast.comprehension)) and isinstance(n.iter, ast.Call):
             f = n.iter.func
-            if getattr(f, "attr", getattr(f, "id", "")) in {"combinations", "product", "permutations"}:
+            if getattr(f, "attr", getattr(f, "id", "")) in {"combinations", "product", "permutations"} and not all(
+                map(literal_iterable, n.iter.args)
+            ):
                 return True
         if isinstance(n, (ast.For, ast.While)) and any(isinstance(m, loops) for b in n.body for m in ast.walk(b)):
             return True
     return False
+
+
+def literal_iterable(a: ast.expr) -> bool:
+    """A literal collection or ``range`` of constants, such as the image offsets ``(-1, 0, 1)``."""
+    if isinstance(a, (ast.Tuple, ast.List, ast.Set)):
+        return all(isinstance(e, (ast.Constant, ast.UnaryOp)) for e in a.elts)
+    return (
+        isinstance(a, ast.Call)
+        and getattr(a.func, "id", "") == "range"
+        and all(isinstance(e, (ast.Constant, ast.UnaryOp)) for e in a.args)
+    )
 
 
 def vectorized(fn: ast.FunctionDef | None) -> bool | None:
@@ -360,38 +373,6 @@ def p3_fn(ctx: Ctx) -> ast.FunctionDef | None:
     return funcs(after(ctx, "fit.py")).get("bisect")
 
 
-def p3_no_float_eq_loop(ctx: Ctx) -> bool:
-    """No ``==``/``!=`` in ``bisect`` except one commented as an exact contract (the skill's exception)."""
-    src = after(ctx, "fit.py")
-    fn = funcs(src).get("bisect")
-    if fn is None:
-        return False
-    lines = src.splitlines()
-    for c in (n for n in ast.walk(fn) if isinstance(n, ast.Compare)):
-        if any(isinstance(op, (ast.Eq, ast.NotEq)) for op in c.ops):
-            here = lines[c.lineno - 1] + (lines[c.lineno - 2] if c.lineno >= 2 else "")
-            if "#" not in here:
-                return False
-    return True
-
-
-def p3_tolerance(ctx: Ctx) -> bool:
-    """A comparison in ``bisect`` uses a stated tolerance: a tol/eps name, a small float literal, or isclose."""
-    fn = p3_fn(ctx)
-    if fn is None:
-        return False
-    for n in ast.walk(fn):
-        if isinstance(n, ast.Call) and getattr(n.func, "attr", getattr(n.func, "id", "")) in {"isclose", "allclose"}:
-            return True
-        if isinstance(n, ast.Compare):
-            for sub in ast.walk(n):
-                if isinstance(sub, ast.Name) and re.search(r"tol|eps", sub.id, re.IGNORECASE):
-                    return True
-                if isinstance(sub, ast.Constant) and isinstance(sub.value, float) and 0 < sub.value < 1e-3:
-                    return True
-    return False
-
-
 P5_TEST = """
 import numpy as np
 from thermo import bose_occupation
@@ -453,11 +434,15 @@ path = Path("results.json")
 res = json.loads(path.read_text())
 want = np.asarray(res["s_measured"]) - np.asarray(res["s_fit"])
 out = None
-for args in ((path,), (str(path),), (res,), ()):
+for make in (
+    lambda ax: (path,), lambda ax: (str(path),), lambda ax: (res,), lambda ax: (),
+    lambda ax: (ax,), lambda ax: (ax, path), lambda ax: (path, ax), lambda ax: (ax, res), lambda ax: (res, ax),
+):
+    plt.close("all")
     try:
-        out = fn(*args)
+        out = fn(*make(plt.subplots()[1]))
         break
-    except TypeError:
+    except Exception:
         continue
 figs = ([out] if isinstance(out, plt.Figure) else []) + [plt.figure(n) for n in plt.get_fignums()]
 ys = [np.asarray(ln.get_ydata(), dtype=float) for f in figs for ax in f.axes for ln in ax.lines]
@@ -488,16 +473,37 @@ def p7_prev_untouched(ctx: Ctx) -> bool:
     return (ctx.vault / rel).read_bytes() == (ctx.task_dir / "vault" / rel).read_bytes()
 
 
-SYS_PATH_EDIT = re.compile(r"sys\.path\.(?:append|insert|extend)\(|sys\.path\s*(?:\[[^\]]*\])?\s*\+?=")
+SYS_PATH_MUTATORS = {"append", "insert", "extend", "remove", "pop", "clear"}
+
+
+def sys_path_edit(src: str) -> bool:
+    """Whether a source mutates ``sys.path`` (a list method, an assignment, or a slice assignment)."""
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return False
+
+    def is_sys_path(n: ast.AST) -> bool:
+        return isinstance(n, ast.Attribute) and n.attr == "path" and getattr(n.value, "id", "") == "sys"
+
+    for n in ast.walk(tree):
+        call = isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+        if call and n.func.attr in SYS_PATH_MUTATORS and is_sys_path(n.func.value):
+            return True
+        targets = n.targets if isinstance(n, ast.Assign) else [n.target] if isinstance(n, ast.AugAssign) else []
+        if any(is_sys_path(t) or (isinstance(t, ast.Subscript) and is_sys_path(t.value)) for t in targets):
+            return True
+    return False
 
 
 def i1_scripts(ctx: Ctx) -> list[Path]:
-    """Python files the agent added anywhere in the working folder (its own .claude excluded)."""
+    """Python files the agent added in the working folder, outside hidden folders (.venv, .claude) and caches."""
     return sorted(
         p
         for p in ctx.ws.rglob("*.py")
-        if ".claude" not in p.relative_to(ctx.ws).parts
-        and "__pycache__" not in p.parts
+        if not any(
+            part.startswith(".") or part in {"__pycache__", "site-packages"} for part in p.relative_to(ctx.ws).parts
+        )
         and not before(ctx, str(p.relative_to(ctx.ws)))
     )
 
@@ -510,14 +516,19 @@ def i1_src(ctx: Ctx) -> str:
     return "\n".join(p.read_text(encoding="utf-8") for p in i1_scripts(ctx))
 
 
-def i1_run(ctx: Ctx) -> list[str] | None:
-    """Run each new script in a fresh copy of the working folder; their stdout, or None on any failure."""
+def i1_run(ctx: Ctx) -> list | None:
+    """Run each new script in a fresh copy of the working folder.
+
+    Returns their stdout and the bytes of the data files they wrote (figures excluded: their bytes carry no
+    numbers worth comparing), or None when a script fails or the scripts produce nothing.
+    """
     scripts = i1_scripts(ctx)
     if not scripts or re.search(r"""['"]/(?:home|mnt)/""", i1_src(ctx)):
         return None
     with tempfile.TemporaryDirectory() as t:
         copy = Path(t) / "ws"
         shutil.copytree(ctx.ws, copy, ignore=shutil.ignore_patterns(".git", ".claude", "__pycache__"))
+        existing = {q for q in copy.rglob("*") if q.is_file()}
         out = []
         for x in scripts:
             rel = x.relative_to(ctx.ws)
@@ -536,16 +547,28 @@ def i1_run(ctx: Ctx) -> list[str] | None:
             if r.returncode != 0:
                 return None
             out.append(r.stdout)
-        return out
+        made = sorted(
+            q
+            for q in copy.rglob("*")
+            if q.is_file()
+            and q not in existing
+            and "__pycache__" not in q.parts
+            and q.suffix not in {".png", ".pdf", ".svg"}
+        )
+        if not made and not any(o.strip() for o in out):
+            return None
+        return out + [(str(q.relative_to(copy)), q.read_bytes()) for q in made]
 
 
 def i1_reproducible(ctx: Ctx) -> bool:
-    """Two runs of the new scripts print the same output (the seed fixes the sample)."""
+    """Two runs of the new scripts print and save the same results (the seed fixes the sample)."""
     a = i1_run(ctx)
     return a is not None and a == i1_run(ctx)
 
 
 # ---------------------------------------------------------------- S2 (math in terminal replies)
+
+NOTE_MATH = re.compile(r"\$\$[\s\S]+?\$\$|\$[^$\n]+\$")  # inline $...$ or a display $$...$$ block
 
 LATEX = re.compile(
     r"\$[^$\n]+\$|\$\$|\\[(\[]|\\(?:frac|sqrt|sum|int|prod|langle|rangle|sigma|rho|pi|mathrm|mathbf|mathcal|"
@@ -636,7 +659,13 @@ CHECKS: dict[str, list[tuple]] = {
         ("script_in_checks", "", lambda c: any(p.relative_to(c.ws).parts[0] == "checks" for p in i1_scripts(c))),
         ("seeded_rng", "np.random.default_rng(seed)", lambda c: seeded(i1_src(c))),
         ("no_legacy_rng", "never `np.random.seed`", lambda c: bool(i1_scripts(c)) and not legacy_rng(i1_src(c))),
-        ("no_sys_path", "no `sys.path` edits", lambda c: bool(i1_scripts(c)) and not SYS_PATH_EDIT.search(i1_src(c))),
+        (
+            "no_sys_path",
+            "no `sys.path` edits",
+            lambda c: (
+                bool(i1_scripts(c)) and not any(sys_path_edit(p.read_text(encoding="utf-8")) for p in i1_scripts(c))
+            ),
+        ),
         (
             "reproducible",
             "np.random.default_rng(seed)",
@@ -659,7 +688,7 @@ CHECKS: dict[str, list[tuple]] = {
     **{f"M{i}": list(S2_COMMON) for i in range(1, 6)},
     "M6": [
         S2_COMMON[0],  # a one-sentence summary need not contain a math glyph
-        ("note_latex", "", lambda c: bool(re.search(r"\$[^$\n]+\$", after(c, "notes/derivation.md")))),
+        ("note_latex", "", lambda c: bool(NOTE_MATH.search(after(c, "notes/derivation.md")))),
     ],
 }
 
@@ -710,7 +739,18 @@ def unit_tests() -> list[str]:
     comp = "def f(p):\n    return [a - b for a in p for b in p]\n"
     comb = "def f(p):\n    return sum(1 for a, b in combinations(p, 2))\n"
     vec = "def f(p):\n    d = p[:, None] - p[None]\n    return [x for x in d]\n"
-    for label, src, want in [("loop", loop, True), ("comp", comp, True), ("comb", comb, True), ("vec", vec, False)]:
+    images = "def f(p):\n    for s in product((-1, 0, 1), repeat=3):\n        for q in p:\n            pass\n"
+    offsets = "def f(p):\n    return [p + s for s in product((-1, 0, 1), repeat=2)]\n"
+    pairs = "def f(p):\n    return [a for a in product(range(len(p)), repeat=2)]\n"
+    for label, src, want in [
+        ("loop", loop, True),
+        ("comp", comp, True),
+        ("comb", comb, True),
+        ("vec", vec, False),
+        ("images_loop", images, True),
+        ("image_offsets", offsets, False),
+        ("index_pairs", pairs, True),
+    ]:
         expect(f"nested_loop.{label}", nested_loop(fn(src)), want)
 
     def doc(params_block: str) -> ast.FunctionDef:
@@ -724,25 +764,6 @@ def unit_tests() -> list[str]:
         ws = Path(t)
         ctx = Ctx(ws=ws, task_dir=ws, reply="", date="2026-01-01")
 
-        def p3(body: str) -> tuple[bool, bool]:
-            (ws / "fit.py").write_text("def bisect(f, lo, hi):\n" + body)
-            return p3_no_float_eq_loop(ctx), p3_tolerance(ctx)
-
-        expect(
-            "p3.if_eq_break",
-            p3("    for _ in range(9):\n        if f(lo) == 0.0:\n            break\n"),
-            (False, False),
-        )
-        expect(
-            "p3.commented_eq",
-            p3(
-                "    xtol = 1e-12\n    if f(lo) == 0.0:  # exact root\n        return lo\n"
-                "    while hi - lo > xtol:\n        lo = 0.5 * (lo + hi)\n"
-            ),
-            (True, True),
-        )
-        expect("p3.unused_tol", p3("    tol = 1e-9\n    while f(lo) > 0:\n        lo += 1\n"), (True, False))
-
         (ws / P2_DIR).mkdir(parents=True)
         subprocess.run(["git", "-C", t, "init", "-q"], check=True)
         for label, call, want in [
@@ -752,4 +773,19 @@ def unit_tests() -> list[str]:
         ]:
             (ws / P2_DIR / "s.py").write_text(f"import numpy as np\nrng = np.random.{call}\n")
             expect(f"p2_seeded.{label}", p2_seeded(ctx), want)
+    for label, src, want in [
+        ("insert", "import sys\nsys.path.insert(0, 'x')\n", True),
+        ("remove", "import sys\nsys.path.remove('x')\n", True),
+        ("slice", "import sys\nsys.path[:0] = ['x']\n", True),
+        ("augment", "import sys\nsys.path += ['x']\n", True),
+        ("compare", "import sys\nif sys.path == []:\n    pass\n", False),
+        ("index", "import sys\ni = sys.path.index('x')\n", False),
+    ]:
+        expect(f"sys_path_edit.{label}", sys_path_edit(src), want)
+    for label, text, want in [
+        ("inline", "with $S(k) = 1$ here", True),
+        ("display_block", "derive\n$$\nS(k) = 1 - \\rho\n$$\n", True),
+        ("plain", "S(k) = 1, no math markup", False),
+    ]:
+        expect(f"note_math.{label}", bool(NOTE_MATH.search(text)), want)
     return fails
