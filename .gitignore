@@ -25,6 +25,8 @@
 !/agents
 !/commands
 !/hooks
+!/rules
+!/skillbench
 !/keybindings.json
 !/multiagent
 !/shell
@@ -35,6 +37,7 @@ shell/*
 
 # Python bytecode from the tracked scripts
 scripts/__pycache__/
+skillbench/__pycache__/
 
 
 # Note: settings.local.json is intentionally NOT tracked — it's for machine-local overrides.

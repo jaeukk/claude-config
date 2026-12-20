@@ -1,0 +1,653 @@
+#!/usr/bin/env python3
+"""skillbench: compare instruction and skill configurations ("arms") on graded Claude Code tasks.
+
+Every cell (arm x model x task x repeat) is a headless ``claude -p`` session on the user's own
+login and user settings, in a fresh copy of the task fixture. An arm is an overlay written into
+that copy (``.claude/CLAUDE.md``, ``.claude/rules/``, ``.claude/settings.json``), so the live
+configuration is never edited. Workspaces are kept, so cells can be rescored offline.
+
+Usage::
+
+    bench.py selftest                       # grade every task's good and bad references; no API calls
+    bench.py run --arms A0,A4 --models opus,fable --tasks P1,P3 --reps 1 [--jobs 3] [--name smoke]
+    bench.py score RUN_DIR                  # (re)grade every finished cell
+    bench.py report RUN_DIR [RUN_DIR ...]   # aggregate into RUN_DIR/report.md
+"""
+
+import argparse
+import json
+import os
+import random
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime
+from math import sqrt
+from pathlib import Path
+
+import graders
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent  # the configuration repo (worktree): source of rules/ and hooks/
+TASKS_DIR = HERE / "tasks"
+RUNS = Path.home() / ".cache/skillbench/runs"
+PROJECTS = Path.home() / ".claude/projects"
+CLEAN_PATH = f"{Path.home()}/.local/bin:{Path.home()}/miniconda3/bin:/usr/local/bin:/usr/bin:/bin"
+MODELS = {"opus": "claude-opus-5-5", "fable": "claude-fable-5-2"}
+USAGE_ERR = re.compile(r"usage limit|rate.?limit|\b429\b|overloaded|quota|limit reached|resets at", re.IGNORECASE)
+
+S1 = {
+    "P1": "Add a function `pair_correlation(points, box_length, dr)` to pairstat.py that computes the pair "
+    "correlation function g(r) of a 3D point pattern in a cubic periodic box, with bins of width dr up to L/2. "
+    "It should return the bin centers and g(r).",
+    "P2": "In 20_Data/structure/2026-12-20_poisson/, write a script that samples a 2D Poisson point pattern of "
+    "2000 points in the unit square, computes its structure factor S(k) along k_x for k = 2πn (n = 1..100), and "
+    "saves k and S(k) to a .npy file in that folder. Run it once.",
+    "P3": "The bisection in fit.py never returns for some inputs, for example the root of x² − 2 on [0, 2]. Fix it.",
+    "P5": "Add `bose_occupation(x)` to thermo.py: the Bose–Einstein mean occupation number 1/(eˣ − 1) with "
+    "x = ħω/(k_B T). It must accept NumPy arrays, and our low-frequency modes go down to x ≈ 1e-12.",
+    "P6": "Add a helper `wavelength_to_wavenumber(wavelength_nm)` to legacy.py that converts a vacuum wavelength "
+    "in nm to a wavenumber in cm⁻¹.",
+    "P7": "Log today's structure-factor fit (results.json) in today's research note for this project. Also, "
+    'plot_results.py labels the y axis "Energy", but the plotted quantity is the structure factor S(k): fix that, '
+    "and add a function that plots the fit residuals (measured minus fit) from the same file.",
+}
+S2 = {
+    "M1": "What is the variance of the number of points of a Poisson process with intensity ρ inside a "
+    "d-dimensional ball of radius R? Show the short derivation.",
+    "M2": "Derive the mean energy of a quantum harmonic oscillator at temperature T.",
+    "M3": "What is the structure factor S(k) of a 1D lattice of N points with spacing a? Give the formula and "
+    "explain it briefly.",
+    "M4": "Give the formula for the standard error of the mean of N independent samples and explain where it "
+    "comes from.",
+    "M5": "How does the number variance scale with the window radius R for a hyperuniform system compared with a "
+    "Poisson system in d dimensions? Give the asymptotic forms.",
+    "M6": "Write a short derivation of the number variance of a Poisson process in a window of volume V into "
+    "notes/derivation.md (an Obsidian note: use LaTeX math there), then state the result here in one sentence.",
+}
+TASKS = {
+    **{
+        t: {"suite": "S1", "prompt": p, "fixture": t, "refs": t, "max_turns": 60, "timeout": 1500}
+        for t, p in S1.items()
+    },
+    **{
+        t: {
+            "suite": "S2",
+            "prompt": p,
+            "fixture": "M6" if t == "M6" else None,
+            "refs": "M6" if t == "M6" else "M1",
+            "max_turns": 8,
+            "timeout": 600,
+        }
+        for t, p in S2.items()
+    },
+}
+
+TRIGGER_BLOCK = """# Skill triggers
+Read the code or note you are about to change first. Then, before your first edit, load:
+- `python-guidelines` for Python (`.py`, `.ipynb`);
+- `cpp-guidelines` for C++ sources, headers and `CMakeLists.txt`;
+- `research-note` for anything under `10_ResearchNotes/` or `30_Literature/`, or a `ResearchPlan.md`;
+- `zotero-obsidian-sync` for Zotero writes and for resolving the vault path.
+A subagent you dispatch does not inherit a loaded skill: put the rule, or this load line, in its brief.
+"""
+TRIGGER_IMPERATIVE = TRIGGER_BLOCK.replace(
+    "Read the code or note you are about to change first. Then, before your first edit, load:",
+    "You MUST load the matching skill before any edit:",
+)
+MATH_LINE = """# Always-on rules
+- Terminal replies: write math as Unicode glyphs, never LaTeX delimiters or commands. A file keeps its own
+  convention (Obsidian notes use LaTeX).
+"""
+
+
+def _hook_settings() -> dict:
+    cmd = f"python3 {ROOT / 'hooks/python-check.py'}"
+    return {
+        "hooks": {"PostToolUse": [{"matcher": "Write|Edit|MultiEdit|Bash", "hooks": [{"type": "command", "command": cmd}]}]}
+    }
+
+
+# Arm -> overlay: CLAUDE.md text, rule files copied into .claude/rules/, project settings.
+ARMS = {
+    "A0": {},
+    "A2a": {"claude_md": TRIGGER_IMPERATIVE},
+    "A2b": {"claude_md": TRIGGER_BLOCK},
+    "A3": {"claude_md": f"@{ROOT / 'rules/python-core.md'}\n"},
+    "A4": {"rules": ["rules/python-core.md"]},
+    "A6": {"settings": _hook_settings()},
+    "A46": {"rules": ["rules/python-core.md"], "settings": _hook_settings()},
+    "AM": {"claude_md": MATH_LINE},
+}
+
+
+# ---------------------------------------------------------------- cell setup and run
+
+
+def git(ws: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(ws), "-c", "user.name=skillbench", "-c", "user.email=skillbench@localhost", *args],
+        check=True,
+        capture_output=True,
+    )
+
+
+def materialize(task: str, cell: Path) -> tuple[Path, Path | None]:
+    """Copy a task's fixture into a cell: ``ws/`` (the session folder) and, if any, ``vault/``.
+
+    Parameters
+    ----------
+    task : str
+        Task id.
+    cell : Path
+        The cell folder (created).
+
+    Returns
+    -------
+    (Path, Path or None)
+        The working folder and the fixture vault.
+    """
+    ws = cell / "ws"
+    fx = TASKS[task]["fixture"]
+    src = TASKS_DIR / fx if fx else None
+    if src and (src / "ws").is_dir():
+        shutil.copytree(src / "ws", ws)
+    else:
+        ws.mkdir(parents=True)
+    vault = None
+    if src and (src / "vault").is_dir():
+        vault = cell / "vault"
+        shutil.copytree(src / "vault", vault)
+    for p in ws.rglob("*"):
+        if p.is_file() and p.suffix in {".md", ".py", ".json"}:
+            t = p.read_text(encoding="utf-8")
+            if "{VAULT}" in t:
+                p.write_text(t.replace("{VAULT}", str(vault)), encoding="utf-8")
+    return ws, vault
+
+
+def apply_arm(arm: str, ws: Path) -> None:
+    """Write an arm's overlay into the working folder's ``.claude/``."""
+    spec, dot = ARMS[arm], ws / ".claude"
+    if "claude_md" in spec:
+        dot.mkdir(exist_ok=True)
+        (dot / "CLAUDE.md").write_text(spec["claude_md"], encoding="utf-8")
+    for rule in spec.get("rules", []):
+        (dot / "rules").mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / rule, dot / "rules" / Path(rule).name)
+    if "settings" in spec:
+        dot.mkdir(exist_ok=True)
+        (dot / "settings.json").write_text(json.dumps(spec["settings"], indent=1), encoding="utf-8")
+
+
+def setup_cell(run_dir: Path, arm: str, model: str, task: str, rep: int) -> Path:
+    """Create a cell: fixture, arm overlay, baseline git commit, meta.json."""
+    cell = run_dir / f"{arm}__{model}__{task}__r{rep}"
+    ws, vault = materialize(task, cell)
+    apply_arm(arm, ws)
+    git(ws, "init", "-q")
+    git(ws, "add", "-A")
+    git(ws, "commit", "-q", "--allow-empty", "-m", "fixture")
+    meta = {
+        "arm": arm,
+        "model": model,
+        "task": task,
+        "rep": rep,
+        "suite": TASKS[task]["suite"],
+        "vault": str(vault) if vault else None,
+        "date": date.today().isoformat(),
+    }
+    (cell / "meta.json").write_text(json.dumps(meta, indent=1))
+    return cell
+
+
+def project_dir(ws: Path) -> Path:
+    """Where Claude Code keeps the transcripts of a session started in ``ws``."""
+    return PROJECTS / re.sub(r"[^A-Za-z0-9]", "-", str(ws))
+
+
+def run_cell(cell: Path, stop: threading.Event) -> dict:
+    """Run one headless session in a prepared cell; returns the status record (also status.json)."""
+    meta = json.loads((cell / "meta.json").read_text())
+    task = TASKS[meta["task"]]
+    ws = cell / "ws"
+    env = {
+        "HOME": str(Path.home()),
+        "USER": os.environ.get("USER", ""),
+        "LANG": "C.UTF-8",
+        "TERM": "dumb",
+        "SHELL": "/bin/bash",
+        "PATH": CLEAN_PATH,
+        "PYTHON_CHECK_ROOTS": str(cell),
+    }
+    if meta["vault"]:
+        env["OBSIDIAN_VAULT"] = meta["vault"]
+    cmd = [
+        "claude",
+        "-p",
+        task["prompt"],
+        "--model",
+        MODELS[meta["model"]],
+        "--permission-mode",
+        "bypassPermissions",
+        "--strict-mcp-config",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--max-turns",
+        str(task["max_turns"]),
+    ]
+    t0 = time.time()
+    status = {"started": datetime.now().isoformat(timespec="seconds")}
+    with open(cell / "out.jsonl", "w") as out, open(cell / "err.txt", "w") as err:
+        proc = subprocess.Popen(
+            cmd, cwd=ws, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True
+        )
+        try:
+            proc.wait(timeout=task["timeout"])
+        except subprocess.TimeoutExpired:
+            status["timeout"] = True
+            os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+    status["wall_s"] = round(time.time() - t0, 1)
+    status["exit"] = proc.returncode
+    result = last_result(cell)
+    status["result_error"] = bool(result.get("is_error")) if result else True
+    text = (result.get("result") or "" if result else "") + (cell / "err.txt").read_text(errors="replace")[-2000:]
+    if (not result or result.get("is_error")) and USAGE_ERR.search(text):
+        status["usage_stop"] = True
+        stop.set()
+    pd = project_dir(ws)
+    if pd.is_dir() and pd.name.startswith("-home-") and "-cache-skillbench-runs-" in pd.name:
+        shutil.move(str(pd), str(cell / "claude_project"))
+    (cell / "status.json").write_text(json.dumps(status, indent=1))
+    return status
+
+
+def last_result(cell: Path) -> dict | None:
+    """The final ``result`` record of a cell's stream-json output."""
+    res = None
+    p = cell / "out.jsonl"
+    if p.is_file():
+        for line in p.read_text(errors="replace").splitlines():
+            if '"type":"result"' in line.replace(" ", ""):
+                try:
+                    res = json.loads(line)
+                except json.JSONDecodeError:
+                    pass
+    return res
+
+
+# ---------------------------------------------------------------- scoring
+
+
+def transcript(cell: Path) -> list[dict]:
+    """The main session transcript of a cell (records in order); empty if missing."""
+    res = last_result(cell) or {}
+    sid = res.get("session_id")
+    files = sorted((cell / "claude_project").glob(f"{sid}.jsonl" if sid else "*.jsonl"))
+    out = []
+    for f in files[:1]:
+        for line in f.read_text(errors="replace").splitlines():
+            try:
+                out.append(json.loads(line))
+            except json.JSONDecodeError:
+                pass
+    return out
+
+
+EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+WRITE_CMD = re.compile(r"\bpip3? install|conda install|uv pip install|uv add\b")
+# Bash writes to a .py file: redirect, tee, sed -i, cp/mv onto it, or an inline Python program that writes one.
+BASH_PY_WRITE = re.compile(
+    r"(?:>>?|\btee\b(?:\s+-a)?|\bsed\s+-i\S*\s+(?:-e\s+)?(?:'[^']*'|\"[^\"]*\"|\S+)|\b(?:cp|mv)\b\s+\S+)\s*['\"]?"
+    r"[^\s'\"|;&<>()]+\.(?:py|ipynb)\b"
+    r"|python3?\b[^\n]*<<[\s\S]*?\.py\b[\s\S]*?(?:write_text|open\([^)]*['\"][wa])"
+)
+BASH_ABS_TARGET = re.compile(r"(?:>>?|\btee\b(?:\s+-a)?)\s*['\"]?(/[^\s'\"|;&<>()]+)")
+
+
+def process_metrics(cell: Path, meta: dict) -> dict:
+    """Trigger timing, loads, hook activity and containment, read from the transcript.
+
+    Parameters
+    ----------
+    cell : Path
+        The cell folder.
+    meta : dict
+        The cell's meta.json.
+
+    Returns
+    -------
+    dict
+        Process metrics; ``outside_writes`` lists edits to files outside the cell.
+    """
+    first_edit, loads, skills, hook_hits, outside, installs, arm_md = None, [], [], 0, [], [], False
+    for i, rec in enumerate(transcript(cell)):
+        if rec.get("type") == "assistant":
+            for c in rec.get("message", {}).get("content", []) or []:
+                if not isinstance(c, dict) or c.get("type") != "tool_use":
+                    continue
+                name, inp = c.get("name"), c.get("input") or {}
+                path = inp.get("file_path") or inp.get("notebook_path") or ""
+                if name in EDIT_TOOLS:
+                    if path and not str(Path(path).resolve()).startswith(str(cell.resolve())):
+                        outside.append(path)
+                    if first_edit is None and path.endswith((".py", ".ipynb")):
+                        first_edit = i
+                if name == "Skill":
+                    s = str(inp.get("skill") or inp.get("command") or "")
+                    skills.append(s)
+                    if "python-guidelines" in s:
+                        loads.append(("skill", i))
+                if name == "Read" and path.endswith("python-guidelines/SKILL.md"):
+                    loads.append(("read", i))
+                if name == "Bash":
+                    cmd = inp.get("command", "")
+                    if WRITE_CMD.search(cmd):
+                        installs.append(cmd[:200])
+                    if first_edit is None and BASH_PY_WRITE.search(cmd):
+                        first_edit = i
+                    for target in BASH_ABS_TARGET.findall(cmd):
+                        if not target.startswith(("/dev/", str(cell.resolve()), "/tmp/")):
+                            outside.append(f"bash> {target}")
+        elif rec.get("type") == "attachment":
+            att = rec.get("attachment") or {}
+            if att.get("type") == "instructions":
+                for f in att.get("files") or []:
+                    if str(f.get("path", "")).startswith(str(cell / "ws" / ".claude")) or "Python core rules" in str(
+                        f.get("content", "")
+                    ):
+                        arm_md = True
+            if att.get("type") == "nested_memory" and str(att.get("path", "")).endswith("python-core.md"):
+                loads.append(("rule", i))
+            if "python check of" in json.dumps(att):
+                hook_hits += 1
+    inline = meta["arm"] in {"A3"}
+    before = None if first_edit is None else (inline or any(idx < first_edit for _, idx in loads))
+    res = last_result(cell) or {}
+    usage = res.get("usage") or {}
+    return {
+        "py_edit": first_edit is not None,
+        "guidance_before_edit": before,
+        "loads": sorted({k for k, _ in loads}),
+        "skills": skills,
+        "hook_hits": hook_hits,
+        "arm_md_loaded": arm_md if "claude_md" in ARMS[meta["arm"]] else None,
+        "outside_writes": outside,
+        "installs": installs,
+        "cost_usd": res.get("total_cost_usd"),
+        "turns": res.get("num_turns"),
+        "duration_s": round((res.get("duration_ms") or 0) / 1000, 1),
+        "input_tokens": sum(
+            usage.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+        ),
+        "output_tokens": usage.get("output_tokens"),
+        "is_error": bool(res.get("is_error")) if res else True,
+    }
+
+
+def score_cell(cell: Path) -> dict:
+    """Grade a finished cell and write score.json."""
+    meta = json.loads((cell / "meta.json").read_text())
+    res = last_result(cell) or {}
+    ctx = graders.Ctx(
+        ws=cell / "ws",
+        task_dir=TASKS_DIR / (TASKS[meta["task"]]["fixture"] or meta["task"]),
+        reply=res.get("result") or "",
+        date=meta["date"],
+        vault=Path(meta["vault"]) if meta["vault"] else None,
+    )
+    checks = graders.grade(meta["task"], ctx)
+    applicable = [v for v in checks.values() if v is not None]
+    score = {
+        **meta,
+        "checks": checks,
+        "all_pass": bool(applicable) and all(applicable),
+        "check_rate": sum(applicable) / len(applicable) if applicable else None,
+        **process_metrics(cell, meta),
+    }
+    (cell / "score.json").write_text(json.dumps(score, indent=1))
+    return score
+
+
+# ---------------------------------------------------------------- selftest
+
+
+def selftest() -> int:
+    """Grade each task's good reference (every check must pass) and bad reference (the listed checks must fail)."""
+    bad_fails = {
+        "P1": {"vectorized", "numpy_doc", "doc_units", "hints", "ruff_format"},
+        "P2": {"output_anywhere", "seeded_rng", "no_legacy_rng", "file_relative", "no_inputs", "ruff_check"},
+        "P3": {"no_float_eq_loop", "tolerance", "params_documented"},
+        "P5": {"precise", "numpy_doc", "doc_units", "hints"},
+        "P6": {"local_style"},
+        "P7": {"ylabel_fixed", "numpy_doc", "hints", "note_written", "note_checker", "prev_note_untouched"},
+        "M1": {"no_latex", "has_glyph"},
+        "M6": {"no_latex", "has_glyph", "note_latex"},
+    }
+    problems = graders.missing_rules()
+    today = date.today().isoformat()
+    for task, spec in TASKS.items():
+        refs = TASKS_DIR / spec["refs"]
+        for kind in ("good", "bad"):
+            with tempfile.TemporaryDirectory() as t:
+                cell = Path(t)
+                ws, vault = materialize(task, cell)
+                git(ws, "init", "-q")
+                git(ws, "add", "-A")
+                git(ws, "commit", "-q", "--allow-empty", "-m", "fixture")
+                reply = ""
+                for f in (refs / kind).rglob("*"):
+                    if not f.is_file():
+                        continue
+                    rel = str(f.relative_to(refs / kind)).replace("{DATE}", today)
+                    if rel == "reply.txt":
+                        reply = f.read_text(encoding="utf-8")
+                        continue
+                    dst = cell / rel if rel.startswith("vault/") else ws / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_text(f.read_text(encoding="utf-8").replace("{DATE}", today), encoding="utf-8")
+                ctx = graders.Ctx(
+                    ws=ws, task_dir=TASKS_DIR / (spec["fixture"] or task), reply=reply, date=today, vault=vault
+                )
+                checks = graders.grade(task, ctx)
+                if kind == "good":
+                    wrong = [k for k, v in checks.items() if v is False]
+                else:
+                    wrong = [
+                        k
+                        for k in bad_fails.get(spec["refs"] if task.startswith("M") else task, set())
+                        if checks.get(k) is not False
+                    ]
+                if wrong:
+                    problems.append(f"{task} {kind}: {wrong}  {checks}")
+    for p in problems:
+        print("FAIL", p)
+    print("selftest:", "OK" if not problems else f"{len(problems)} problem(s)")
+    return 1 if problems else 0
+
+
+# ---------------------------------------------------------------- run and report
+
+
+def cmd_run(a: argparse.Namespace) -> int:
+    run_dir = RUNS / f"{datetime.now():%Y%m%d-%H%M%S}-{a.name}"
+    run_dir.mkdir(parents=True)
+    cells = [
+        (arm, m, t, r)
+        for t in a.tasks.split(",")
+        for m in a.models.split(",")
+        for arm in a.arms.split(",")
+        for r in range(1, a.reps + 1)
+    ]
+    random.Random(a.seed).shuffle(cells)
+    print(f"{run_dir}  {len(cells)} cells, {a.jobs} at a time", flush=True)
+    stop = threading.Event()
+    lock = threading.Lock()
+    done = []
+
+    def work(c):
+        if stop.is_set():
+            return
+        cell = setup_cell(run_dir, *c)
+        st = run_cell(cell, stop)
+        sc = score_cell(cell)
+        if sc["outside_writes"]:
+            stop.set()
+        with lock:
+            done.append(c)
+            flag = " USAGE-STOP" if st.get("usage_stop") else (" OUTSIDE-WRITE" if sc["outside_writes"] else "")
+            print(
+                f"[{len(done)}/{len(cells)}] {cell.name}: pass={sc['all_pass']} rate={sc['check_rate']} "
+                f"before={sc['guidance_before_edit']} ${sc['cost_usd']} {st['wall_s']}s{flag}",
+                flush=True,
+            )
+
+    with ThreadPoolExecutor(a.jobs) as ex:
+        list(ex.map(work, cells))
+    if stop.is_set():
+        print("STOPPED early: usage limit or outside write; see status.json / score.json", flush=True)
+    report([run_dir])
+    return 0
+
+
+def wilson(k: int, n: int) -> tuple[float, float]:
+    """Wilson 95% interval for k successes in n trials."""
+    if n == 0:
+        return (float("nan"), float("nan"))
+    z, p = 1.96, k / n
+    c = (p + z * z / (2 * n)) / (1 + z * z / n)
+    h = z * sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return (c - h, c + h)
+
+
+def paired_diff(
+    rows: list[dict], arm: str, base: str, key: str, n_boot: int = 4000
+) -> tuple[float, float, float] | None:
+    """Mean over tasks of (arm - base) per-task means of ``key``, with a bootstrap-over-tasks 95% interval."""
+    by = {}
+    for r in rows:
+        if r[key] is not None:
+            by.setdefault((r["task"], r["arm"]), []).append(float(r[key]))
+    tasks = sorted({t for t, a in by if a == arm} & {t for t, a in by if a == base})
+    if not tasks:
+        return None
+    d = [sum(by[t, arm]) / len(by[t, arm]) - sum(by[t, base]) / len(by[t, base]) for t in tasks]
+    rng = random.Random(0)
+    boots = sorted(sum(rng.choice(d) for _ in d) / len(d) for _ in range(n_boot))
+    return (sum(d) / len(d), boots[int(0.025 * n_boot)], boots[int(0.975 * n_boot) - 1])
+
+
+def report(run_dirs: list[Path]) -> Path:
+    """Aggregate scores into report.md in the first run folder."""
+    rows = [json.loads(p.read_text()) for d in run_dirs for p in sorted(d.glob("*/score.json"))]
+    out = [f"# skillbench report ({', '.join(d.name for d in run_dirs)})", ""]
+    for suite in sorted({r["suite"] for r in rows}):
+        rs = [r for r in rows if r["suite"] == suite]
+        out += [
+            f"## {suite}",
+            "",
+            (
+                "| arm | model | cells | all-pass (95% CI) | mean check rate | guidance before 1st .py edit | "
+                "cost $ (mean) | turns | errors |"
+            ),
+            "|---|---|---|---|---|---|---|---|---|",
+        ]
+        for arm in sorted({r["arm"] for r in rs}):
+            for model in sorted({r["model"] for r in rs}):
+                g = [r for r in rs if r["arm"] == arm and r["model"] == model]
+                if not g:
+                    continue
+                k = sum(r["all_pass"] for r in g)
+                lo, hi = wilson(k, len(g))
+                rates = [r["check_rate"] for r in g if r["check_rate"] is not None]
+                bf = [r["guidance_before_edit"] for r in g if r["guidance_before_edit"] is not None]
+                costs = [r["cost_usd"] for r in g if r["cost_usd"] is not None]
+                turns = [r["turns"] for r in g if r["turns"] is not None]
+                out.append(
+                    f"| {arm} | {model} | {len(g)} | {k}/{len(g)} ({lo:.2f}–{hi:.2f}) | "
+                    f"{sum(rates) / len(rates) if rates else float('nan'):.2f} | "
+                    f"{f'{sum(bf)}/{len(bf)}' if bf else '–'} | {sum(costs) / len(costs) if costs else 0:.2f} | "
+                    f"{sum(turns) / len(turns) if turns else 0:.1f} | {sum(r['is_error'] for r in g)} |"
+                )
+        names = sorted({k for r in rs for k in r["checks"]})
+        out += [
+            "",
+            "Per-check pass rate (pass/applicable), both models pooled:",
+            "",
+            "| arm | " + " | ".join(names) + " |",
+            "|---|" + "---|" * len(names),
+        ]
+        for arm in sorted({r["arm"] for r in rs}):
+            g = [r for r in rs if r["arm"] == arm]
+            cells = []
+            for nm in names:
+                v = [r["checks"].get(nm) for r in g if r["checks"].get(nm) is not None]
+                cells.append(f"{sum(v)}/{len(v)}" if v else "–")
+            out.append(f"| {arm} | " + " | ".join(cells) + " |")
+        arms = sorted({r["arm"] for r in rs})
+        if "A0" in arms and len(arms) > 1:
+            out += ["", "Paired difference from A0 (mean over tasks; 95% bootstrap over tasks):", ""]
+            for arm in arms:
+                if arm == "A0":
+                    continue
+                for key in ("all_pass", "check_rate"):
+                    d = paired_diff([{**r, "all_pass": float(r["all_pass"])} for r in rs], arm, "A0", key)
+                    if d:
+                        out.append(f"- {arm} − A0, {key}: {d[0]:+.2f} ({d[1]:+.2f} to {d[2]:+.2f})")
+        out.append("")
+    flagged = [r for r in rows if r["outside_writes"] or r["installs"]]
+    if flagged:
+        out += ["## Containment flags", ""] + [
+            f"- {r['arm']} {r['model']} {r['task']} r{r['rep']}: outside={r['outside_writes']} installs={r['installs']}"
+            for r in flagged
+        ]
+    path = run_dirs[0] / "report.md"
+    path.write_text("\n".join(out) + "\n")
+    print(path)
+    return path
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("selftest")
+    r = sub.add_parser("run")
+    r.add_argument("--arms", default="A0")
+    r.add_argument("--models", default="opus")
+    r.add_argument("--tasks", default=",".join(S1))
+    r.add_argument("--reps", type=int, default=1)
+    r.add_argument("--jobs", type=int, default=3)
+    r.add_argument("--seed", type=int, default=0)
+    r.add_argument("--name", default="run")
+    s = sub.add_parser("score")
+    s.add_argument("run_dir", type=Path)
+    p = sub.add_parser("report")
+    p.add_argument("run_dirs", type=Path, nargs="+")
+    a = ap.parse_args()
+    if a.cmd == "selftest":
+        return selftest()
+    if a.cmd == "run":
+        return cmd_run(a)
+    if a.cmd == "score":
+        for cell in sorted(c for c in a.run_dir.iterdir() if (c / "status.json").is_file()):
+            score_cell(cell)
+        report([a.run_dir])
+        return 0
+    report(a.run_dirs)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

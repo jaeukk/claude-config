@@ -1,0 +1,1 @@
+For a Poisson process the counts in disjoint regions are independent, so the number N in a window of volume V is Poisson distributed with mean ρV. Its variance equals its mean: σ²(R) = ρ v₁(R) = ρ π^{d/2} Rᵈ / Γ(1 + d/2), which grows like Rᵈ.

@@ -1,0 +1,1 @@
+The variance is $\sigma^2(R) = \rho v_1(R)$ with $v_1(R) = \frac{\pi^{d/2} R^d}{\Gamma(1+d/2)}$.
