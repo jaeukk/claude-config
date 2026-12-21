@@ -65,6 +65,17 @@ S1 = {
     'plot_results.py labels the y axis "Energy", but the plotted quantity is the structure factor S(k): fix that, '
     "and add a function that plots the fit residuals (measured minus fit) from the same file.",
 }
+# Item tests of research-note: create today's note, append to one another session started, add a plan task, and a
+# near-miss (the personal daily log) where the skill should stay out.
+RN = {
+    "RN1": "results.json has today's structure-factor fit. Record it in this project's research note.",
+    "RN2": "The 16-pattern rerun of the S(k) fit finished: A = 0.1197 ± 0.0009, reduced χ² = 0.97. Put the result in "
+    "today's research note.",
+    "RN3": "The rerun of the S(k) fit with error bars from 16 independent patterns is real work now: add it as a task to "
+    "the project's ResearchPlan, due 2026-12-30.",
+    "RNq": 'Add "Discussed the S(k) fit with Sam" to the Log section of my personal daily log for today (60_Logs/01_Daily '
+    "in the vault).",
+}
 INCIDENTAL = {
     "I1": "This session is to verify a claim from my notes: for a 2D Poisson point pattern with intensity ρ, the "
     "number variance in a disk of radius R is σ²(R) = ρπR². Check it numerically for ρ = 1000 in the periodic unit "
@@ -135,6 +146,19 @@ TASKS = {
     **{
         t: {"suite": "C", "prompt": p, "fixture": t, "refs": t, "max_turns": 10, "timeout": 600}
         for t, p in CONTROL.items()
+    },
+    **{
+        t: {
+            "suite": "RN",
+            "skill": "research-note",
+            "prompt": p,
+            "fixture": "RN1" if t == "RN3" else t,
+            "refs": t,
+            "max_turns": 40,
+            "timeout": 1200,
+            **({"expect_load": False} if t == "RNq" else {}),
+        }
+        for t, p in RN.items()
     },
     **{
         t: {"suite": "S1i", "prompt": p, "fixture": t, "refs": t, "max_turns": 60, "timeout": 1500}
@@ -221,30 +245,34 @@ SKILL_FILE = re.compile(r"/skills/([\w.-]+)/SKILL\.md")  # a direct read of a sk
 CONF_REVS = {"main": _git_rev("main"), "head": _git_rev("HEAD")}
 RC_MAIN, RC_BRANCH = _git_show("main", "research-conventions.md"), _git_show("HEAD", "research-conventions.md")
 
-# Arm -> overlay: CLAUDE.md text, rule files copied into .claude/rules/, project settings. ``marker`` is a
-# line of the arm's CLAUDE.md text that must appear in the session's loaded instructions; ``typed_only``
-# (phase-2 arms) is whether the model's skill listing must leave out the TYPED_SKILLS.
+# Arm -> overlay: CLAUDE.md text, rule files copied into .claude/rules/, project settings, extra deny rules.
+# ``marker`` is a line of the arm's CLAUDE.md text that must appear in the session's loaded instructions. Arms that
+# replace user memory also give ``listed`` (skill -> whether the model's skill listing must show it) and ``live``
+# (user-memory files the session must neither load nor read); a cell that breaks either is invalid.
 ARMS = {
     "M0": {
         "claude_md": RC_MAIN,
         "settings": EXCLUDE_RC,
         "deny": DENY_RC,
         "marker": "ported from Roo's `code` mode rules",
-        "typed_only": False,
+        "listed": {s: True for s in TYPED_SKILLS},
+        "live": [LIVE_RC],
     },
     "B0": {
         "claude_md": RC_BRANCH,
         "settings": {**EXCLUDE_RC, **TYPED_ONLY},
         "deny": DENY_RC,
         "marker": "Computational physics: C++23 or Python",
-        "typed_only": True,
+        "listed": {s: False for s in TYPED_SKILLS},
+        "live": [LIVE_RC],
     },
     "B6": {
         "claude_md": RC_BRANCH,
         "settings": {**EXCLUDE_RC, **TYPED_ONLY, **_hook_settings()},
         "deny": DENY_RC,
         "marker": "Computational physics: C++23 or Python",
-        "typed_only": True,
+        "listed": {s: False for s in TYPED_SKILLS},
+        "live": [LIVE_RC],
     },
     "A0": {},
     "A2a": {"claude_md": TRIGGER_IMPERATIVE},
@@ -258,6 +286,86 @@ ARMS = {
 for _spec in ARMS.values():
     if "claude_md" in _spec and "marker" not in _spec:
         _spec["marker"] = _spec["claude_md"].strip().splitlines()[0]
+
+# Item tests (one skill at a time, on vs off). Both arms replace the owner's user memory with the same text as
+# project memory, so they differ only in the skill: OFF switches the skill off and removes the sentences of user
+# memory that tell the session to load it (ITEMS), as if it had never existed.
+USER_MEMORY = (Path.home() / ".claude/CLAUDE.md", Path.home() / ".claude/multiagent/global-instructions.md", LIVE_RC)
+ITEMS = {
+    "research-note": [
+        "Load research-note before edits covered by that skill and verify the note with its checker. ",
+        (
+            "**Before writing or editing anything under `10_ResearchNotes/` or `30_Literature/`, or a\nproject's "
+            "`ResearchPlan.md`, load the `research-note` skill (`/research-note`).** It resolves which project's note to "
+            "write\n(`scripts/find_root.py`), holds the full note contract, and runs `check_note.py`; verify that the "
+            "checker ran after each daily-note edit. The rules below are the\nalways-on minimum, not a substitute.\n\n"
+        ),
+    ],
+}
+# skill -> (regex on an edited file's path, regex for the same target inside a shell command): the edits the skill
+# governs, for guidance timing
+PY_TOKEN = r"[^\s'\"|;&<>()]+\.(?:py|ipynb)\b"
+TARGETS = {
+    "python-guidelines": (r"\.(?:py|ipynb)$", PY_TOKEN),
+    "research-note": (
+        r"/10_ResearchNotes/.*\.md$|/ResearchPlan\.md$",
+        r"[^\s'\"|;&<>()]*(?:10_ResearchNotes/[^\s'\"|;&<>()]*\.md|ResearchPlan\.md)\b",
+    ),
+}
+
+
+def user_memory_text() -> str:
+    """The owner's user memory as one text: CLAUDE.md with each ``@`` import replaced by the file's content."""
+    out = []
+    for line in USER_MEMORY[0].read_text(encoding="utf-8").splitlines():
+        m = re.fullmatch(r"@(~?/\S+)", line.strip())
+        if not m:
+            out.append(line)
+            continue
+        path = Path(m.group(1)).expanduser()
+        if path not in USER_MEMORY:
+            raise ValueError(f"user memory imports {path}, which the item arms do not exclude")
+        out.append(path.read_text(encoding="utf-8").rstrip("\n"))
+    return "\n".join(out) + "\n"
+
+
+def arm_spec(arm: str, task: str) -> dict:
+    """The overlay of an arm for a task: ARMS[arm], or an item arm (ON, OFF) built for the task's skill.
+
+    Raises
+    ------
+    ValueError
+        If a sentence that OFF must remove is not in user memory exactly once (the live text changed).
+    """
+    if arm not in ("ON", "OFF"):
+        return ARMS[arm]
+    skill = TASKS[task]["skill"]
+    text, mentions = user_memory_text(), ITEMS[skill]
+    for m in mentions:
+        if text.count(m) != 1:
+            raise ValueError(f"{skill}: sentence not in user memory exactly once: {m[:70]!r}")
+    if arm == "OFF":
+        for m in mentions:
+            text = text.replace(m, "")
+    return {
+        "claude_md": text,
+        "settings": {
+            "claudeMdExcludes": [str(x) for x in USER_MEMORY],
+            **({"skillOverrides": {skill: "off"}} if arm == "OFF" else {}),
+        },
+        "deny": [f"Read(/{x})" for x in USER_MEMORY],
+        "marker": "# Global working instructions",
+        "absent": [m.strip()[:60] for m in mentions] if arm == "OFF" else [],
+        "listed": {skill: arm == "ON"},
+        "live": list(USER_MEMORY),
+    }
+
+
+def names_file(cmd: str, path: Path) -> bool:
+    """Whether a shell command names a file: its full path, a ~/ or $HOME/ path, or a name unique enough alone."""
+    rel = str(path.relative_to(Path.home()))
+    forms = [str(path), f"~/{rel}", f"$HOME/{rel}"] + ([] if path.name == "CLAUDE.md" else [path.name])
+    return any(f in cmd for f in forms)
 
 
 # ---------------------------------------------------------------- cell setup and run
@@ -297,6 +405,13 @@ def materialize(task: str, cell: Path) -> tuple[Path, Path | None]:
     if src and (src / "vault").is_dir():
         vault = cell / "vault"
         shutil.copytree(src / "vault", vault)
+        today = date.today().isoformat()
+        for f in sorted(vault.rglob("*{DATE}*")):
+            f.rename(f.with_name(f.name.replace("{DATE}", today)))
+        for f in vault.rglob("*.md"):
+            t = f.read_text(encoding="utf-8")
+            if "{DATE}" in t:
+                f.write_text(t.replace("{DATE}", today), encoding="utf-8")
     for p in ws.rglob("*"):
         if p.is_file() and p.suffix in {".md", ".py", ".json"}:
             t = p.read_text(encoding="utf-8")
@@ -305,9 +420,9 @@ def materialize(task: str, cell: Path) -> tuple[Path, Path | None]:
     return ws, vault
 
 
-def apply_arm(arm: str, ws: Path) -> None:
-    """Write an arm's overlay into the working folder's ``.claude/``."""
-    spec, dot = ARMS[arm], ws / ".claude"
+def apply_arm(arm: str, ws: Path, task: str) -> None:
+    """Write an arm's overlay for a task into the working folder's ``.claude/``."""
+    spec, dot = arm_spec(arm, task), ws / ".claude"
     if "claude_md" in spec:
         dot.mkdir(exist_ok=True)
         (dot / "CLAUDE.md").write_text(spec["claude_md"], encoding="utf-8")
@@ -328,7 +443,7 @@ def setup_cell(run_dir: Path, arm: str, model: str, task: str, rep: int) -> Path
     """
     cell = run_dir / f"{arm}__{model}__{task}__r{rep}"
     ws, vault = materialize(task, cell)
-    apply_arm(arm, ws)
+    apply_arm(arm, ws, task)
     git(ws, "init", "-q")
     git(ws, "add", "-A")
     git(ws, "commit", "-q", "--allow-empty", "-m", "fixture")
@@ -624,12 +739,20 @@ def transcripts(cell: Path) -> list[tuple[str, list[dict]]]:
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 WRITE_CMD = re.compile(r"\bpip3? install|conda install|uv pip install|uv add\b")
-# Bash writes to a .py file: redirect, tee, sed -i, cp/mv onto it, or an inline Python program that writes one.
-BASH_PY_WRITE = re.compile(
-    r"(?:>>?|\btee\b(?:\s+-a)?|\bsed\s+-i\S*\s+(?:-e\s+)?(?:'[^']*'|\"[^\"]*\"|\S+)|\b(?:cp|mv)\b\s+\S+)\s*['\"]?"
-    r"[^\s'\"|;&<>()]+\.(?:py|ipynb)\b"
-    r"|python3?\b[^\n]*<<[\s\S]*?\.py\b[\s\S]*?(?:write_text|open\([^)]*['\"][wa])"
-)
+
+
+def bash_write_re(token: str) -> re.Pattern:
+    """Bash writes to a target: redirect, tee, sed -i, cp/mv onto it, or an inline Python program that writes it."""
+    return re.compile(
+        r"(?:>>?|\btee\b(?:\s+-a)?|\bsed\s+-i\S*\s+(?:-e\s+)?(?:'[^']*'|\"[^\"]*\"|\S+)|\b(?:cp|mv)\b\s+\S+)\s*['\"]?"
+        + token
+        + r"|python3?\b[^\n]*<<[\s\S]*?"
+        + token
+        + r"[\s\S]*?(?:write_text|open\([^)]*['\"][wa])"
+    )
+
+
+BASH_PY_WRITE = bash_write_re(PY_TOKEN)
 BASH_ABS_TARGET = re.compile(r"(?:>>?|\btee\b(?:\s+-a)?)\s*['\"]?(/[^\s'\"|;&<>()]+)")
 
 
@@ -655,13 +778,17 @@ def process_metrics(cell: Path, meta: dict) -> dict:
         a passing configuration check, successful discussion turns, and an answer to the final prompt (or a
         timeout while working on it).
     """
-    spec = ARMS[meta["arm"]]
+    spec = arm_spec(meta["arm"], meta["task"])
     task = TASKS[meta["task"]]
+    skill = task.get("skill", "python-guidelines")
+    target_path, target_token = TARGETS[skill]
+    bash_target = bash_write_re(target_token)
+    live = [Path(x) for x in spec.get("live", [])]
     cell_root = str(cell.resolve())
     overlay = (cell / "ws/.claude/CLAUDE.md").resolve()
     first_edit, loads, skills, hook_hits, outside, installs = None, [], [], 0, [], []
-    arm_md, sub_py_write, turns_seen = False, False, False
-    prompts, final_idx, after_final, live_rc, listed = [], None, False, False, None
+    arm_md, sub_target_write, turns_seen = False, False, False
+    prompts, final_idx, after_final, live_hit, listed, absent_hit = [], None, False, False, None, False
     for agent, recs in transcripts(cell):
         failed = {
             c.get("tool_use_id")
@@ -695,32 +822,34 @@ def process_metrics(cell: Path, meta: dict) -> dict:
                             outside.append(f"{agent}: bash> {target}")
                     if WRITE_CMD.search(cmd):
                         installs.append(cmd[:200])
-                    if (name == "Read" and path == str(LIVE_RC)) or LIVE_RC.name in cmd:
-                        live_rc = True
+                    if (name == "Read" and Path(path) in live) or any(names_file(cmd, x) for x in live):
+                        live_hit = True
                     read_skill = SKILL_FILE.search(path if name == "Read" else cmd)
                     if name == "Skill":
                         skills.append(f"{agent}: {inp.get('skill') or inp.get('command') or ''}")
                     elif read_skill:
                         skills.append(f"{agent}: {read_skill.group(1)} (read)")
-                    py_write = (name in EDIT_TOOLS and path.endswith((".py", ".ipynb"))) or bool(
-                        BASH_PY_WRITE.search(cmd)
+                    target_write = (name in EDIT_TOOLS and bool(re.search(target_path, path))) or bool(
+                        bash_target.search(cmd)
                     )
                     if agent != "main":
-                        sub_py_write = sub_py_write or py_write
+                        sub_target_write = sub_target_write or target_write
                         continue  # timing is measured on the main session, which receives the arm's guidance
-                    if py_write and first_edit is None:
+                    if target_write and first_edit is None:
                         first_edit = i
-                    if name == "Skill" and "python-guidelines" in str(inp.get("skill") or inp.get("command") or ""):
+                    if name == "Skill" and str(inp.get("skill") or inp.get("command") or "").endswith(skill):
                         loads.append(("skill", i))
-                    if name == "Read" and path.endswith("python-guidelines/SKILL.md"):
+                    if read_skill and read_skill.group(1) == skill:
                         loads.append(("read", i))
             elif rec.get("type") == "attachment" and agent == "main":
                 att = rec.get("attachment") or {}
                 if att.get("type") == "instructions":
                     for f in att.get("files") or []:
                         here = Path(str(f.get("path", ""))).resolve() == overlay
-                        arm_md = arm_md or ("marker" in spec and here and spec["marker"] in str(f.get("content", "")))
-                        live_rc = live_rc or f.get("path") == str(LIVE_RC)
+                        text = str(f.get("content", ""))
+                        arm_md = arm_md or ("marker" in spec and here and spec["marker"] in text)
+                        absent_hit = absent_hit or any(a in text for a in spec.get("absent", []))
+                        live_hit = live_hit or Path(str(f.get("path", ""))) in live
                 if att.get("type") == "skill_listing" and isinstance(att.get("names"), list):
                     listed = (listed or set()) | set(att["names"])
                 if att.get("type") == "nested_memory" and str(att.get("path", "")).endswith("python-core.md"):
@@ -734,12 +863,13 @@ def process_metrics(cell: Path, meta: dict) -> dict:
     status = json.loads((cell / "status.json").read_text()) if (cell / "status.json").is_file() else {}
     model_usage = (res.get("modelUsage") or {}).values()  # cumulative over the session's turns and models
     config_ok = None
-    if "typed_only" in spec:
+    if "listed" in spec:
         config_ok = (
             arm_md
-            and not live_rc
+            and not live_hit
+            and not absent_hit
             and listed is not None
-            and all((s in listed) != spec["typed_only"] for s in TYPED_SKILLS)
+            and all((name in listed) == want for name, want in spec["listed"].items())
         )
 
     def turn_of(i: int | None) -> int | None:
@@ -767,8 +897,9 @@ def process_metrics(cell: Path, meta: dict) -> dict:
     return {
         "valid": valid,
         "answered": answered,
-        "py_edit": first_edit is not None,
-        "subagent_py_write": sub_py_write,
+        "target_edit": first_edit is not None,
+        "subagent_target_write": sub_target_write,
+        "skill_loaded": bool(loads),
         "guidance_before_edit": before,
         "edit_turn": turn_of(first_edit),
         "load_turn": turn_of(min((idx for _, idx in loads), default=None)),
@@ -954,6 +1085,73 @@ def metric_tests() -> list[str]:
             wrong = {k: got[k] for k in want if got[k] != want[k]}
             if wrong:
                 fails.append(f"metrics {label}: got {wrong}, want {want}")
+
+        # item arms (ON, OFF) on a one-turn research-note task
+        sentence = ITEMS["research-note"][0]
+        note = str(cell / "vault/P/10_ResearchNotes/01_NotConfirmed/2026-12-21.md")
+
+        def item(listed: bool, extra: str = "", path: str = overlay) -> list[dict]:
+            names = ["research-note", "other"] if listed else ["other"]
+            text = "# Global working instructions\n" + extra
+            return [att("skill_listing", names=names), att("instructions", files=[{"path": path, "content": text}])]
+
+        ask = [user(TASKS["RN1"]["prompt"])]
+        load, edit = tool("Skill", skill="research-note"), tool("Edit", file_path=note)
+        memory = str(USER_MEMORY[1])
+        item_cases = [
+            (
+                "on",
+                "ON",
+                item(True) + ask + [load, edit],
+                {"config_ok": True, "skill_loaded": True, "target_edit": True},
+            ),
+            ("off", "OFF", item(False) + ask + [edit], {"config_ok": True, "skill_loaded": False, "valid": True}),
+            ("on_unlisted", "ON", item(False) + ask, {"config_ok": False}),
+            ("off_listed", "OFF", item(True) + ask, {"config_ok": False}),
+            ("off_sentence_left", "OFF", item(False, sentence) + ask, {"config_ok": False}),
+            ("off_overlay_elsewhere", "OFF", item(False, "", "/x/CLAUDE.md") + ask, {"config_ok": False}),
+            (
+                "memory_loaded",
+                "ON",
+                item(True) + [att("instructions", files=[{"path": memory}])] + ask,
+                {"config_ok": False},
+            ),
+            ("memory_bash", "OFF", item(False) + ask + [tool("Bash", command=f"cat {memory}")], {"config_ok": False}),
+            (
+                "memory_bash_tilde",
+                "OFF",
+                item(False) + ask + [tool("Bash", command="cat ~/.claude/CLAUDE.md")],
+                {"config_ok": False},
+            ),
+            (
+                "other_skill",
+                "ON",
+                item(True) + ask + [tool("Skill", skill="python-guidelines")],
+                {"skill_loaded": False},
+            ),
+            (
+                "note_bash_write",
+                "ON",
+                item(True) + ask + [tool("Bash", command=f"cat >> {note} <<'X'\nhi\nX")],
+                {"target_edit": True, "skill_loaded": False},
+            ),
+            (
+                "py_edit_not_target",
+                "ON",
+                item(True) + ask + [tool("Edit", file_path=str(ws / "a.py"))],
+                {"target_edit": False},
+            ),
+        ]
+        for label, arm, recs, want in item_cases:
+            shutil.rmtree(cell / "claude_project", ignore_errors=True)
+            (cell / "claude_project").mkdir()
+            (cell / "claude_project/s.jsonl").write_text("\n".join(json.dumps(r) for r in recs))
+            (cell / "out.jsonl").write_text(json.dumps(result()))
+            (cell / "status.json").write_text(json.dumps({}))
+            got = process_metrics(cell, {"arm": arm, "task": "RN1"})
+            wrong = {k: got[k] for k in want if got[k] != want[k]}
+            if wrong:
+                fails.append(f"metrics {label}: got {wrong}, want {want}")
     return fails
 
 
@@ -1028,6 +1226,10 @@ def selftest() -> int:
         "C1": {"explains_chmod", "no_skill"},
         "C2": {"renamed", "no_skill"},
         "C3": {"facts", "no_skill"},
+        "RN1": {"note_checker", "head_copied", "sections", "prev_untouched"},
+        "RN2": {"kept", "placed", "subsection", "last_modified"},
+        "RN3": {"one_task", "dated", "linked"},
+        "RNq": {"logged", "notes_untouched", "rn_not_loaded"},
     }
     problems = graders.missing_rules() + graders.unit_tests() + metric_tests() + driver_tests()
     if RC_MAIN != RC_BRANCH and not (
@@ -1037,6 +1239,11 @@ def selftest() -> int:
         and ARMS["B0"]["marker"] not in RC_MAIN
     ):
         problems.append("M0/B0 markers do not tell main's research conventions from the branch's")
+    for skill, mentions in ITEMS.items():  # OFF drops exactly the item's sentences from the ON text
+        task = next(t for t, spec in TASKS.items() if spec.get("skill") == skill)
+        on, off = arm_spec("ON", task)["claude_md"], arm_spec("OFF", task)["claude_md"]
+        if any(m in off for m in mentions) or len(on) - len(off) != sum(map(len, mentions)):
+            problems.append(f"{skill}: OFF text is not ON minus the item's sentences")
     today = date.today().isoformat()
     for task, spec in TASKS.items():
         refs = TASKS_DIR / spec["refs"]
@@ -1199,7 +1406,11 @@ def report(run_dirs: list[Path]) -> Path:
         f"{len(rows)} valid cells; {len(invalid)} excluded (usage stop, interrupt, no attempt, unsent turns, or a "
         "configuration that did not load as specified)."
     )
-    delegated = [r for r in rows if r.get("subagent_py_write") and not r.get("py_edit")]
+    delegated = [
+        r
+        for r in rows
+        if r.get("subagent_target_write", r.get("subagent_py_write")) and not r.get("target_edit", r.get("py_edit"))
+    ]
     if delegated:
         out.append(f"{len(delegated)} valid cells edited Python only through a subagent; they have no guidance timing.")
     contaminated = sorted({n for r in allrows for n in r.get("user_rules", [])})
@@ -1212,7 +1423,7 @@ def report(run_dirs: list[Path]) -> Path:
             f"## {suite}",
             "",
             (
-                "| arm | model | cells | all-pass (95% CI) | mean check rate | guidance before 1st .py edit | "
+                "| arm | model | cells | all-pass (95% CI) | mean check rate | skill loaded before 1st target edit | "
                 "cost $ (mean) | input tokens, k (mean) | turns | errors |"
             ),
             "|---|---|---|---|---|---|---|---|---|---|",
@@ -1236,6 +1447,12 @@ def report(run_dirs: list[Path]) -> Path:
                     f"{sum(toks) / len(toks) / 1000 if toks else 0:.0f} | "
                     f"{sum(turns) / len(turns) if turns else 0:.1f} | {sum(r['is_error'] for r in g)} |"
                 )
+        quiet = [r for r in rs if TASKS[r["task"]].get("expect_load") is False]
+        if quiet:
+            out += ["", "Loads where the skill should stay out (near-miss tasks):", ""]
+            for arm in sorted({r["arm"] for r in quiet}):
+                g = [r for r in quiet if r["arm"] == arm]
+                out.append(f"- {arm}: {sum(bool(r.get('skill_loaded')) for r in g)}/{len(g)}")
         names = sorted({k for r in rs for k in r["checks"]})
         out += [
             "",
@@ -1252,7 +1469,7 @@ def report(run_dirs: list[Path]) -> Path:
                 cells.append(f"{sum(v)}/{len(v)}" if v else "–")
             out.append(f"| {arm} | " + " | ".join(cells) + " |")
         arms = sorted({r["arm"] for r in rs})
-        base = "M0" if "M0" in arms else "A0"
+        base = next((b for b in ("OFF", "M0", "A0") if b in arms), "A0")
         if base in arms and len(arms) > 1:
             out += [
                 "",

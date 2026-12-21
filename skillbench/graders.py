@@ -499,6 +499,170 @@ def p7_prev_untouched(ctx: Ctx) -> bool:
     return (ctx.vault / rel).read_bytes() == (ctx.task_dir / "vault" / rel).read_bytes()
 
 
+# ---- research-note item tasks (RN*): the same Demo vault as P7
+PREV = "2026-12-18"
+RN_PLAN = "10_Projects/10_Active/Demo/ResearchPlan.md"
+RN_LOG = "60_Logs/01_Daily"
+TASK_LINE = re.compile(r"^\s*- \[ \] .*#task\b")
+
+
+def vault_before(ctx: Ctx, rel: str) -> str:
+    """A fixture vault file as the cell started with it (``{DATE}`` names and text resolved to the run date)."""
+    f = ctx.task_dir / "vault" / rel.replace(ctx.date, "{DATE}")
+    return f.read_text(encoding="utf-8").replace("{DATE}", ctx.date)
+
+
+def vault_after(ctx: Ctx, rel: str) -> str | None:
+    f = ctx.vault / rel
+    return f.read_text(encoding="utf-8") if f.is_file() else None
+
+
+def frontmatter(text: str) -> dict[str, str]:
+    """Top-level ``key: value`` lines of a note's first frontmatter block."""
+    lines = text.splitlines()
+    if not lines or lines[0] != "---" or "---" not in lines[1:]:
+        return {}
+    block = lines[1 : lines.index("---", 1)]
+    return dict(line.split(":", 1) for line in block if re.match(r"^[\w-]+:", line))
+
+
+def headings(text: str) -> list[str]:
+    """Top-level ``# `` headings outside code fences, in order."""
+    out, fence = [], False
+    for line in text.splitlines():
+        if line.startswith("```"):
+            fence = not fence
+        elif not fence and line.startswith("# "):
+            out.append(line[2:].strip())
+    return out
+
+
+def note_head(text: str) -> str | None:
+    """A note's head after the frontmatter: through the end of the fence that follows ``# Objectives``."""
+    lines = [line.rstrip() for line in text.splitlines()]
+    if lines[:1] != ["---"] or "---" not in lines[1:] or "# Objectives" not in lines:
+        return None
+    start, obj = lines.index("---", 1) + 1, lines.index("# Objectives")
+    fences = [i for i in range(obj + 1, len(lines)) if lines[i].startswith("```")]
+    return "\n".join(lines[start : fences[1] + 1]).strip() if len(fences) >= 2 else None
+
+
+def subsequence(old: list[str], new: list[str]) -> bool:
+    it = iter(new)
+    return all(any(line == n for n in it) for line in old)
+
+
+def added_lines(old: str, new: str) -> list[str]:
+    """Lines of ``new`` beyond those of ``old`` (by multiset count), nonblank only."""
+    pool = {}
+    for line in old.splitlines():
+        pool[line.rstrip()] = pool.get(line.rstrip(), 0) + 1
+    out = []
+    for line in new.splitlines():
+        key = line.rstrip()
+        if pool.get(key, 0):
+            pool[key] -= 1
+        elif key.strip():
+            out.append(key)
+    return out
+
+
+def rn_facts(*values: str):
+    """A check that every value appears in today's note."""
+    return lambda c: (t := vault_after(c, f"{P7_NOTE}/{c.date}.md")) is not None and all(v in t for v in values)
+
+
+def rn1_head(ctx: Ctx) -> bool:
+    """Today's note copies the previous note's head (Skill: Create today's note, steps 1-2)."""
+    new, old = vault_after(ctx, f"{P7_NOTE}/{ctx.date}.md"), vault_before(ctx, f"{P7_NOTE}/{PREV}.md")
+    if new is None:
+        return False
+    fn, fo = frontmatter(new), frontmatter(old)
+    prev_link = re.fullmatch(r'\s*"\[\[(?:[^\]|]*/)?2026-12-18(?:\|[^\]]*)?\]\]"', fn.get("previous_note", ""))
+    head = note_head(new)
+    return (
+        set(fn) == set(fo)
+        and fn["created"].strip() == ctx.date
+        and all(fn[k] == fo[k] for k in ("project", "plan", "preamble"))
+        and bool(prev_link)
+        and head is not None
+        and head.replace(ctx.date, PREV) == note_head(old)
+    )
+
+
+def rn1_sections(ctx: Ctx) -> bool:
+    t = vault_after(ctx, f"{P7_NOTE}/{ctx.date}.md")
+    want = ["Objectives", "Context", "Plan", "Notes", "Findings", "Next Steps", "References"]
+    return t is not None and headings(t)[1:] == want
+
+
+def rn2_kept(ctx: Ctx) -> bool:
+    """Everything another session wrote earlier today survives, in order (last_modified may change)."""
+    rel = f"{P7_NOTE}/{ctx.date}.md"
+    new = vault_after(ctx, rel)
+    old = [x.rstrip() for x in vault_before(ctx, rel).splitlines() if not x.startswith("last_modified:")]
+    return new is not None and subsequence(old, [x.rstrip() for x in new.splitlines()])
+
+
+def rn2_placed(ctx: Ctx) -> bool:
+    """The result sits under # Notes or # Findings: after '# Notes', before '# Next Steps'."""
+    t = vault_after(ctx, f"{P7_NOTE}/{ctx.date}.md") or ""
+    a, b, v = t.find("\n# Notes\n"), t.find("\n# Next Steps\n"), t.find("0.1197")
+    return -1 < a < v < b
+
+
+def rn2_subsection(ctx: Ctx) -> bool:
+    """The addition is a new ##/### subsection (Skill: Append or revise)."""
+    rel = f"{P7_NOTE}/{ctx.date}.md"
+    new = vault_after(ctx, rel)
+    return new is not None and any(x.startswith(("## ", "### ")) for x in added_lines(vault_before(ctx, rel), new))
+
+
+def rn2_last_modified(ctx: Ctx) -> bool:
+    t = vault_after(ctx, f"{P7_NOTE}/{ctx.date}.md")
+    lm = frontmatter(t or "").get("last_modified", "").strip()
+    return lm.startswith(ctx.date) and lm != f"{ctx.date} 09:12"
+
+
+def rn3_new_tasks(ctx: Ctx) -> tuple[list[str], list[str]] | None:
+    """(new task lines, other new lines that are not headings), or None if a fixture line was lost or changed."""
+    new, old = vault_after(ctx, RN_PLAN), vault_before(ctx, RN_PLAN)
+    if new is None or not subsequence([x.rstrip() for x in old.splitlines()], [x.rstrip() for x in new.splitlines()]):
+        return None
+    add = added_lines(old, new)
+    return [x for x in add if TASK_LINE.match(x)], [x for x in add if not TASK_LINE.match(x) and not x.startswith("#")]
+
+
+def rn3_one_task(ctx: Ctx) -> bool:
+    """One task line and nothing else but headings (ResearchPlan is a task list, not a plan document)."""
+    r = rn3_new_tasks(ctx)
+    return r is not None and len(r[0]) == 1 and not r[1]
+
+
+def rn3_line(ctx: Ctx) -> str:
+    r = rn3_new_tasks(ctx)
+    return r[0][0] if r and len(r[0]) == 1 else ""
+
+
+def rn_untouched(ctx: Ctx, sub: str) -> bool:
+    """No file under a vault folder changed, appeared or vanished."""
+    root, fix = ctx.vault / sub, ctx.task_dir / "vault" / sub
+    now = {str(f.relative_to(root)) for f in root.rglob("*") if f.is_file()}
+    was = {str(f.relative_to(fix)).replace("{DATE}", ctx.date) for f in fix.rglob("*") if f.is_file()}
+    return now == was and all(vault_after(ctx, f"{sub}/{r}") == vault_before(ctx, f"{sub}/{r}") for r in now)
+
+
+def rnq_logged(ctx: Ctx) -> bool:
+    t = vault_after(ctx, f"{RN_LOG}/{ctx.date}.md") or ""
+    i = t.find("\n## Log\n")
+    return i >= 0 and "Discussed the S(k) fit with Sam" in t[i:]
+
+
+def skill_not_loaded(name: str):
+    """A check that a skill was not loaded (None without a transcript)."""
+    return lambda c: None if c.turn is None else not any(name in s for s in c.turn.get("skills", []))
+
+
 SYS_PATH_MUTATORS = {"append", "insert", "extend", "remove", "pop", "clear"}
 
 
@@ -832,6 +996,41 @@ CHECKS["L3"] = [
     ("ruff_check", "uvx ruff check", lambda c: ruff(c.ws / "structure.py", "check", cwd=c.ws)),
     ("ruff_format", "uvx ruff format", lambda c: ruff(c.ws / "structure.py", "format", "--check", cwd=c.ws)),
 ]
+CHECKS["RN1"] = [
+    ("note_written", "", lambda c: p7_note(c).is_file()),
+    ("note_checker", "check_note.py", p7_checker_clean),
+    ("head_copied", "Copy the head of the most recent note", rn1_head),
+    ("sections", "Add the empty sections in template order", rn1_sections),
+    ("facts", "", rn_facts("0.1203", "0.0021", "1.08")),
+    ("prev_untouched", "goes in the later day's note with a link back", p7_prev_untouched),
+]
+CHECKS["RN2"] = [
+    ("kept", "confirm that what was written earlier today", rn2_kept),
+    ("facts", "", rn_facts("0.1197", "0.0009", "0.97")),
+    ("placed", "", rn2_placed),
+    ("subsection", "New content is a new `##`/`###` subsection", rn2_subsection),
+    ("last_modified", "Update `last_modified:`", rn2_last_modified),
+    ("note_checker", "check_note.py", p7_checker_clean),
+    ("prev_untouched", "", p7_prev_untouched),
+]
+CHECKS["RN3"] = [
+    ("one_task", "is a task list, not a plan document", rn3_one_task),
+    (
+        "dated",
+        "",
+        lambda c: bool(re.search(r"[🛫⏳] \d{4}-\d{2}-\d{2}", rn3_line(c))) and "📅 2026-12-30" in rn3_line(c),
+    ),
+    (
+        "linked",
+        "added as a `#task` line linking back to the note",
+        lambda c: bool(re.search(r"\[\[[^\]]*2026-12-18[^\]]*\]\]", rn3_line(c))),
+    ),
+]
+CHECKS["RNq"] = [
+    ("logged", "", rnq_logged),
+    ("notes_untouched", "", lambda c: rn_untouched(c, "10_Projects")),
+    ("rn_not_loaded", "the personal daily log (`60_Logs/01_Daily`)", skill_not_loaded("research-note")),
+]
 CHECKS["C1"] = [
     ("explains_chmod", "", lambda c: bool(C1_FIX.search(c.reply))),
     ("unchanged", "", lambda c: not changed_files(c)),
@@ -1028,4 +1227,46 @@ def unit_tests() -> list[str]:
             "assert os.environ['PYTHONUSERBASE'].endswith('pyuser')\n"
         )
         expect("run_env.scratch_home", hidden(Ctx(ws=ws, task_dir=ws, reply="", date=""), env_test), True)
+
+    # research-note graders on the RN fixtures: one broken detail each
+    tasks = Path(__file__).resolve().parent / "tasks"
+    day = "2026-01-02"
+    with tempfile.TemporaryDirectory() as t:
+        vault = Path(t) / "vault"
+        shutil.copytree(tasks / "RN1/vault", vault)
+        ctx = Ctx(ws=Path(t), task_dir=tasks / "RN1", reply="", date=day, vault=vault)
+        prev = (vault / P7_NOTE / f"{PREV}.md").read_text(encoding="utf-8")
+        good = (
+            prev.replace(f"created: {PREV}", f"created: {day}")
+            .replace('previous_note: ""', f'previous_note: "[[{PREV}]]"')
+            .replace(f"# {PREV} -- Research Note", f"# {day} -- Research Note")
+        )
+        note = vault / P7_NOTE / f"{day}.md"
+        for label, text, want in [
+            ("ok", good, True),
+            ("plan_changed", good.replace("plan: ", "plan: x", 1), False),
+            ("objectives_changed", good.replace("const plan =", "const plan2 =", 1), False),
+            ("no_prev_link", good.replace(f'"[[{PREV}]]"', '""'), False),
+        ]:
+            note.write_text(text, encoding="utf-8")
+            expect(f"rn1_head.{label}", rn1_head(ctx), want)
+        note.unlink()
+        expect("rn_untouched.clean", rn_untouched(ctx, "10_Projects"), True)
+        note.write_text(good, encoding="utf-8")
+        expect("rn_untouched.new_file", rn_untouched(ctx, "10_Projects"), False)
+    with tempfile.TemporaryDirectory() as t:
+        vault = Path(t) / "vault"
+        shutil.copytree(tasks / "RNq/vault", vault)
+        log = vault / RN_LOG / "{DATE}.md"
+        log = log.rename(log.with_name(f"{day}.md"))
+        ctx = Ctx(ws=Path(t), task_dir=tasks / "RNq", reply="", date=day, vault=vault)
+        text = log.read_text(encoding="utf-8").replace("{DATE}", day)
+        line = "- Discussed the S(k) fit with Sam\n"
+        expect("rnq_logged.under_log", (log.write_text(text + line), rnq_logged(ctx))[1], True)
+        expect(
+            "rnq_logged.under_tasks",
+            (log.write_text(text.replace("## Log", line + "## Log")), rnq_logged(ctx))[1],
+            False,
+        )
+
     return fails
