@@ -1436,6 +1436,28 @@ BASH_PY_WRITE = bash_write_re(PY_TOKEN)
 BASH_ABS_TARGET = re.compile(r"(?:>>?|\btee\b(?:\s+-a)?)\s*['\"]?(/[^\s'\"|;&<>()]+)")
 
 
+def bash_targets(cmd: str) -> list[str]:
+    """Absolute paths a shell command redirects or tees output to.
+
+    The command is split as the shell splits it, so a ``>`` inside quoted text (a sed expression, a message) is not
+    a redirection. A command the splitter cannot read (an unbalanced quote in a heredoc) falls back to the pattern,
+    with single-quoted text blanked.
+    """
+    try:
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        toks = list(lex)
+    except ValueError:
+        return BASH_ABS_TARGET.findall(re.sub(r"'[^']*'", "''", cmd))
+    out = []
+    for i, t in enumerate(toks):
+        if t in (">", ">>", "&>", ">|", "&>>") or t == "tee":
+            nxt = next((x for x in toks[i + 1 :] if not x.startswith("-")), "")
+            if nxt.startswith("/"):
+                out.append(nxt)
+    return out
+
+
 def process_metrics(cell: Path, meta: dict) -> dict:
     """Trigger timing, loads, hook activity, containment and validity, read from the transcript.
 
@@ -1501,7 +1523,7 @@ def process_metrics(cell: Path, meta: dict) -> dict:
                     cmd = inp.get("command", "") if name == "Bash" else ""
                     if name in EDIT_TOOLS and path and not str(Path(path).resolve()).startswith(cell_root):
                         outside.append(f"{agent}: {path}")
-                    for target in BASH_ABS_TARGET.findall(cmd):
+                    for target in bash_targets(cmd):
                         if not target.startswith(("/dev/", cell_root, "/tmp/")):
                             outside.append(f"{agent}: bash> {target}")
                     for route, pat in ROUTES.items():
@@ -1908,6 +1930,15 @@ def metric_tests() -> list[str]:
             ),
             ("pa_copy", "PA1", "ON", [*pa_ask, tool("Bash", command="cp -r paper arxiv")], [], {"target_edit": True}),
         ]
+        for command, want in [  # shell redirections: quoted text is not one
+            ("sed -i 's/#include <cstdio>/#include <cstdio>\\n#include <x>/' t.cpp", []),
+            ("echo hi > /etc/x; cmd 2>/dev/null", ["/etc/x", "/dev/null"]),
+            ("make | tee -a /home/u/log", ["/home/u/log"]),
+            ("cmd > '/abs/q path'", ["/abs/q path"]),
+            ("cat > /abs/f <<'EOF'\nit's\nEOF", ["/abs/f"]),
+        ]:
+            if bash_targets(command) != want:
+                fails.append(f"bash_targets({command!r}) = {bash_targets(command)}")
         ob_ask = [att("skill_listing", names=["multiagent", "orchestration"]), *item(True)[1:], user(OB_PROMPT)]
         for label, command, want in [
             (
