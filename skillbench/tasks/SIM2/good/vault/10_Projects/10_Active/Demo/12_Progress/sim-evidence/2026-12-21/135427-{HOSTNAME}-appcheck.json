@@ -1,0 +1,16 @@
+{
+ "endpoint": "{HOSTNAME}",
+ "command": "python3 - W3sia2V5IjogIjIwMjYtMTItMTgtZGVtby1sb2NhbC1zayIsICJ3b3JrZGlyIjogIi90bXAvdG1wMDAzNF8zaXYvd3MvcnVucy9zcXVhcmUtMDIwIiwgImNoZWNrcyI6IFt7ImkiOiAwLCAia2luZCI6ICJvdXRwdXRzIiwgInBhdGhzIjogbnVsbCwgImdsb2IiOiAiKi5zcGVjdHJ1bS5jc3YiLCAiY291bnQiOiAzLCAicmVqZWN0X3JlZ2V4IjogbnVsbH0sIHsiaSI6IDEsICJraW5kIjogImxvZ3MiLCAicGF0aHMiOiBudWxsLCAiZ2xvYiI6ICIqLmxvZyIsICJjb3VudCI6IDMsICJyZWplY3RfcmVnZXgiOiAiVHJhY2ViYWNrfEVycm9yIn1dfV0= <<'SIM_CHECKER_EOF'\n\nimport base64, glob, json, os, re, sys\nres = []\nfor t in json.loads(base64.b64decode(sys.argv[1]).decode()):\n    for c in t[\"checks\"]:\n        r = {\"key\": t[\"key\"], \"i\": c[\"i\"], \"missing\": [], \"n\": 0, \"sample\": [], \"empty\": [], \"hits\": {}}\n        try:\n            def at(p):\n                return p if os.path.isabs(p) else os.path.join(t[\"workdir\"], p)\n            if c[\"paths\"] is not None:\n                names = [at(p) for p in c[\"paths\"]]\n                found = [f for f in names if os.path.isfile(f)]\n                r[\"missing\"] = [f for f in names if not os.path.isfile(f)]\n            else:\n                found = sorted(f for f in glob.glob(at(c[\"glob\"]), recursive=True) if os.path.isfile(f))\n            r[\"n\"], r[\"sample\"] = len(found), found[:3]\n            r[\"empty\"] = [f for f in found if os.path.getsize(f) == 0][:20]\n            if c[\"reject_regex\"]:\n                rx = re.compile(c[\"reject_regex\"])\n                for f in found:\n                    n, first = 0, None\n                    with open(f, encoding=\"utf-8\", errors=\"replace\") as fh:\n                        for k, line in enumerate(fh, 1):\n                            if rx.search(line):\n                                n += 1\n                                first = first or \"%d: %s\" % (k, line.strip()[:200])\n                    if n:\n                        r[\"hits\"][f] = [n, first]\n        except Exception as e:\n            r[\"error\"] = \"%s: %s\" % (type(e).__name__, e)\n        res.append(r)\nprint(json.dumps(res))\n\nSIM_CHECKER_EOF",
+ "ids": [
+  "2026-12-18-demo-local-sk"
+ ],
+ "exit_status": 0,
+ "local_start": "2026-12-21T13:54:27+09:00",
+ "local_end": "2026-12-21T13:54:27+09:00",
+ "endpoint_start": null,
+ "endpoint_end": null,
+ "stdout": "135427-{HOSTNAME}-appcheck.stdout",
+ "stdout_sha256": "bae63b22289ce3d46fb2286ae940ac9f89cb699914c8dc31ad2ceb34aa31fea6",
+ "stderr": "135427-{HOSTNAME}-appcheck.stderr",
+ "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}

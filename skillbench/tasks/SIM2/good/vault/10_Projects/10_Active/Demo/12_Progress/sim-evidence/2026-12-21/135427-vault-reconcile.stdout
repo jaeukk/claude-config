@@ -1,0 +1,21 @@
+{
+ "blocks": [
+  {
+   "note": "01_NotConfirmed/2026-12-18.md:70",
+   "sha256": "da05a9652b52ae4538d95b657e0138cebd1fdc77c62ba57bd616f140ad87b9b5",
+   "key": "2026-12-18-demo-local-sk",
+   "error": ""
+  }
+ ],
+ "registry_rows": [
+  {
+   "section": "active",
+   "tracker_id": "2026-12-18-demo-local-sk",
+   "note": "[[10_Projects/10_Active/Demo/10_ResearchNotes/01_NotConfirmed/2026-12-18\\|2026-12-18]]",
+   "host": "office-desktop",
+   "scheduler": "local"
+  }
+ ],
+ "drift": {},
+ "notes": []
+}

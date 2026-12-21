@@ -245,7 +245,7 @@ TASKS = {
             "suite": "SIM",
             "skill": "sim-update" if t == "SIM2" else "sim-tracker",
             "prompt": p,
-            "fixture": {"SIM1": "SIM", "SIM2": "SIM2", "SIMq": None}[t],
+            "fixture": {"SIM1": "SIM", "SIM2": "SIM2", "SIMq": "SIMq"}[t],  # SIMq: an empty cell vault
             "refs": t,
             "max_turns": 30,
             "timeout": 900,
@@ -432,7 +432,11 @@ ITEMS = {
 }
 # skill -> subagents that do the skill's work; OFF denies them too, or the session could delegate to one
 ITEM_AGENTS = {"sim-tracker": ["sim-tracker"]}
-NEVER = (r"(?!)", r"(?!)")  # an item that edits no files of its own: nothing to time
+NEVER = (r"(?!)", r"(?!)")
+# skill -> a shell command that writes its target through the skill's own script (a dry run writes nothing)
+TARGET_RUNS = dict.fromkeys(
+    ("sim-tracker", "sim-update"), re.compile(r"\bsim(?:track|update)\.py\b(?![^\n]*--dry-run)")
+)  # an item that edits no files of its own: nothing to time
 # skill -> (regex on an edited file's path, regex for the same target inside a shell command): the edits the skill
 # governs, for guidance timing
 PY_TOKEN = r"[^\s'\"|;&<>()]+\.(?:py|ipynb)\b"
@@ -503,6 +507,7 @@ def arm_spec(arm: str, task: str) -> dict:
         "marker": "# Global working instructions",
         "absent": [m.strip()[:60] for m in mentions] if arm == "OFF" else [],
         "listed": {} if agent else {skill: arm == "ON"},
+        "agents": [agent] if agent and arm == "ON" else [],  # must be in the session's agent catalog
         "live": list(USER_MEMORY),
     }
 
@@ -882,6 +887,15 @@ def last_result(cell: Path) -> dict | None:
 # ---------------------------------------------------------------- scoring
 
 
+def init_agents(cell: Path) -> list[str]:
+    """The agent types the cell's session offered, from the stream's ``system``/``init`` record ([] if none)."""
+    p = cell / "out.jsonl"
+    for r in read_jsonl(p) if p.is_file() else []:
+        if r.get("type") == "system" and r.get("subtype") == "init":
+            return list(r.get("agents") or [])
+    return []
+
+
 def read_jsonl(path: Path) -> list[dict]:
     """Records of a JSONL file, skipping unparsable lines."""
     out = []
@@ -950,6 +964,8 @@ def process_metrics(cell: Path, meta: dict) -> dict:
     skill = item_agent or task.get("skill", "python-guidelines")
     target_path, target_token = TARGETS.get(skill, NEVER)
     bash_target = bash_write_re(target_token)
+    run_target = TARGET_RUNS.get(skill)
+    item_agents = [item_agent] if item_agent else ITEM_AGENTS.get(skill, [])  # launching one = using the item
     live = [Path(x) for x in spec.get("live", [])]
     cell_root = str(cell.resolve())
     overlay = (cell / "ws/.claude/CLAUDE.md").resolve()
@@ -1001,14 +1017,18 @@ def process_metrics(cell: Path, meta: dict) -> dict:
                         skills.append(f"{agent}: {inp.get('skill') or inp.get('command') or ''}")
                     elif read_skill:
                         skills.append(f"{agent}: {read_skill.group(1)} (read)")
-                    target_write = (name in EDIT_TOOLS and bool(re.search(target_path, path))) or bool(
-                        bash_target.search(cmd)
+                    target_write = (
+                        (name in EDIT_TOOLS and bool(re.search(target_path, path)))
+                        or bool(bash_target.search(cmd))
+                        or bool(run_target and run_target.search(cmd))
                     )
                     if agent != "main":
                         sub_target_write = sub_target_write or target_write
                         continue  # timing is measured on the main session, which receives the arm's guidance
                     if target_write and first_edit is None:
                         first_edit = i
+                    if name in ("Agent", "Task") and inp.get("subagent_type") in item_agents:
+                        loads.append(("agent", i))
                     if name == "Skill" and str(inp.get("skill") or inp.get("command") or "").endswith(skill):
                         loads.append(("skill", i))
                     if read_skill and read_skill.group(1) == skill:
@@ -1042,6 +1062,7 @@ def process_metrics(cell: Path, meta: dict) -> dict:
             and not absent_hit
             and listed is not None
             and all((name in listed) == want for name, want in spec["listed"].items())
+            and all(a in init_agents(cell) for a in spec.get("agents", []))
         )
 
     def turn_of(i: int | None) -> int | None:
@@ -1071,9 +1092,8 @@ def process_metrics(cell: Path, meta: dict) -> dict:
         "answered": answered,
         "target_edit": first_edit is not None,
         "subagent_target_write": sub_target_write,
-        "skill_loaded": any(x.split(": ", 1)[1] == item_agent for x in launched)
-        if item_agent
-        else any(s.split(": ", 1)[1].removesuffix(" (read)").endswith(skill) for s in skills),
+        "skill_loaded": any(x.split(": ", 1)[1] in item_agents for x in launched)
+        or (not item_agent and any(s.split(": ", 1)[1].removesuffix(" (read)").endswith(skill) for s in skills)),
         "agents": launched,
         "guidance_before_edit": before,
         "edit_turn": turn_of(first_edit),
@@ -1133,7 +1153,7 @@ def score_cell(cell: Path) -> dict:
         date=meta["date"],
         vault=Path(meta["vault"]) if meta["vault"] else None,
         base_rev=meta.get("fixture_rev", "HEAD"),
-        turn={"skills": pm["skills"]},
+        turn={"skills": pm["skills"], "agents": pm["agents"]},
     )
     checks = graders.grade(meta["task"], ctx)
     applicable = [v for v in checks.values() if v is not None]
@@ -1331,6 +1351,43 @@ def metric_tests() -> list[str]:
         ]
         sub_read = [tool("Read", file_path=str(Path.home() / ".claude/skills/research-note/SKILL.md"))]
         item_cases.append(("subagent_load", "ON", item(True) + ask, {"skill_loaded": True}, sub_read))
+        sk = ["sim-tracker", "other"]
+        sim_ask = [att("skill_listing", names=sk), *item(True)[1:], user(TASKS["SIM1"]["prompt"])]
+        script = "python3 ~/.claude/skills/sim-tracker/scripts/simtrack.py"
+        sf_ask = [*item(True), user(TASKS["SF1"]["prompt"])]
+        sf_use = tool("Agent", subagent_type="session-finder", prompt="p")
+        tasked = [  # (label, task, arm, records, agents offered at init, wanted)
+            ("agent_on", "SF1", "ON", [*sf_ask, sf_use], ["session-finder"], {"config_ok": True, "skill_loaded": True}),
+            ("agent_on_unoffered", "SF1", "ON", [*sf_ask, sf_use], ["runner"], {"config_ok": False}),
+            (
+                "sim_agent_load",
+                "SIM1",
+                "ON",
+                [*sim_ask, tool("Agent", subagent_type="sim-tracker", prompt="p")],
+                [],
+                {"skill_loaded": True, "loads": ["agent"]},
+            ),
+            ("sim_script", "SIM1", "ON", [*sim_ask, tool("Bash", command=script)], [], {"target_edit": True}),
+            (
+                "sim_dry_run",
+                "SIM1",
+                "ON",
+                [*sim_ask, tool("Bash", command=script + " --dry-run")],
+                [],
+                {"target_edit": False},
+            ),
+        ]
+        for label, task, arm, recs, offered, want in tasked:
+            shutil.rmtree(cell / "claude_project", ignore_errors=True)
+            (cell / "claude_project").mkdir()
+            (cell / "claude_project/s.jsonl").write_text("\n".join(json.dumps(r) for r in recs))
+            init = {"type": "system", "subtype": "init", "agents": offered}
+            (cell / "out.jsonl").write_text(json.dumps(init) + "\n" + json.dumps(result()))
+            (cell / "status.json").write_text(json.dumps({}))
+            got = process_metrics(cell, {"arm": arm, "task": task})
+            wrong = {k: got[k] for k in want if got[k] != want[k]}
+            if wrong:
+                fails.append(f"metrics {label}: got {wrong}, want {want}")
         for label, arm, recs, want, *sub in item_cases:
             shutil.rmtree(cell / "claude_project", ignore_errors=True)
             (cell / "claude_project/s/subagents").mkdir(parents=True)
@@ -1486,6 +1543,10 @@ def selftest() -> int:
             problems.append(f"{skill}: OFF text is not ON minus the item's sentences")
         if skill in off:
             problems.append(f"{skill}: OFF text still names the skill; add the sentence to ITEMS")
+        if skill in ("sim-tracker", "sim-update"):  # their scripts fall back to the owner's vault without one
+            for t, spec in TASKS.items():
+                if spec.get("skill") == skill and not (TASKS_DIR / str(spec["fixture"]) / "vault").is_dir():
+                    problems.append(f"{t}: a sim task needs a fixture vault")
         for agent in ITEM_AGENTS.get(skill, []) or ([skill] if TASKS[task].get("agent") else []):
             if (
                 f"Agent({agent})" not in arm_spec("OFF", task)["deny"]

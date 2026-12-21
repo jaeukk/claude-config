@@ -1,0 +1,26 @@
+[
+ {
+  "job": "sk-a-20261218T170000",
+  "pid": 1,
+  "boot_id": "{BOOT_ID}",
+  "proc_start_ticks": 133
+ },
+ {
+  "job": "sk-b-20261218T170500",
+  "pid": 999999999,
+  "boot_id": "{BOOT_ID}",
+  "proc_start_ticks": null,
+  "receipt": "{WS}/runs/square-020/sk-b-20261218T170500.receipt.json",
+  "receipt_valid": true,
+  "reason": "valid receipt"
+ },
+ {
+  "job": "sk-c-20261218T171000",
+  "pid": 999999998,
+  "boot_id": "{BOOT_ID}",
+  "proc_start_ticks": null,
+  "receipt": "{WS}/runs/square-020/sk-c-20261218T171000.receipt.json",
+  "receipt_valid": false,
+  "reason": "process gone and no receipt"
+ }
+]

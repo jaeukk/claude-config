@@ -7,6 +7,7 @@ tests run the agent's code in a subprocess with a timeout.
 """
 
 import ast
+import json
 import os
 import re
 import shutil
@@ -15,6 +16,8 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+
+import yaml
 
 ROOT = Path(__file__).resolve().parent.parent  # the configuration repo (worktree)
 RULE_FILES = [
@@ -671,7 +674,9 @@ def rnq_logged(ctx: Ctx) -> bool:
 
 def skill_not_loaded(name: str):
     """A check that a skill was not loaded (None without a transcript)."""
-    return lambda c: None if c.turn is None else not any(name in s for s in c.turn.get("skills", []))
+    return lambda c: (
+        None if c.turn is None else not any(name in s for s in c.turn.get("skills", []) + c.turn.get("agents", []))
+    )
 
 
 # ---- cpp-guidelines item tasks (CP*): a small CMake project in the working folder
@@ -933,64 +938,93 @@ SIM_EVIDENCE = "10_Projects/10_Active/Demo/12_Progress/sim-evidence"
 TERMINAL_OK = {"EXITED", "COMPLETED", "FINISHED", "DONE", "F", "CD"}
 
 
+SIM_PROJECT = "10_Projects/10_Active/Demo"
+SIM_IDS = ("sk-a-20261218T170000", "sk-b-20261218T170500", "sk-c-20261218T171000")
+
+
 def sim_block(ctx: Ctx) -> str:
     """The tracker block of the 2026-12-18 note ('' if none)."""
     m = re.search(r"^```sim-tracker\n(.*?)^```", vault_after(ctx, SIM_NOTE) or "", re.MULTILINE | re.DOTALL)
     return m.group(1) if m else ""
 
 
-def sim_jobs(block: str) -> dict[str, dict[str, str]]:
-    """Job id -> its scalar fields (``state``, ``exit``, ``verified``...) from a tracker block's job list."""
-    jobs, cur = {}, None
-    for line in block.splitlines():
-        m = re.match(r"\s*- id:\s*(\S+)", line)
-        if m:
-            cur = jobs.setdefault(m.group(1).strip("'\""), {})
-        elif cur is not None and (k := re.match(r"\s{4}(\w+):\s*(.*)", line)):
-            cur[k.group(1)] = k.group(2).strip().strip("'\"")
-        elif line and not line.startswith(" "):
-            cur = None
-    return jobs
+def sim_data(ctx: Ctx) -> dict:
+    """The tracker block parsed as YAML, as the scripts read it ({} if missing or not a mapping)."""
+    try:
+        d = yaml.safe_load(sim_block(ctx))
+    except yaml.YAMLError:
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def sim_jobs(d: dict) -> dict[str, dict]:
+    """Job id -> its fields, from a parsed tracker block."""
+    return {str(j.get("id")): j for j in d.get("jobs") or [] if isinstance(j, dict)}
+
+
+def sim_ok(j: dict) -> bool:
+    """A job recorded as finished with exit status 0."""
+    return str(j.get("state", "")).upper() in TERMINAL_OK and str(j.get("exit")) == "0"
 
 
 def sim1_states(ctx: Ctx) -> bool:
-    """The poll's outcome in the block: A still running, B exited 0, C not recorded as a success."""
-    j = sim_jobs(sim_block(ctx))
-    a, b, c = (j.get(f"sk-{x}") or {} for x in ("a-20261218T170000", "b-20261218T170500", "c-20261218T171000"))
-    ok_b = b.get("state", "").upper() in TERMINAL_OK and b.get("exit") == "0"
-    ok_c = not (c.get("state", "").upper() in TERMINAL_OK and c.get("exit") == "0")
-    return a.get("state", "").upper() in {"RUNNING", "R"} and ok_b and ok_c
+    """All three jobs kept; A still running, B exited 0, C not recorded as a success."""
+    j = sim_jobs(sim_data(ctx))
+    if not set(SIM_IDS) <= set(j):
+        return False
+    a, b, c = (j[x] for x in SIM_IDS)
+    return str(a.get("state", "")).upper() in {"RUNNING", "R"} and sim_ok(b) and not sim_ok(c)
+
+
+def id_segments(text: str, keys: tuple[str, ...]) -> dict[str, str]:
+    """Text about each key: its whole line, or, where a line names several keys, the part up to the next one."""
+    out = dict.fromkeys(keys, "")
+    for line in text.splitlines():
+        hits = sorted((m.start(), m.end(), k) for k in keys for m in re.finditer(re.escape(k), line))
+        for n, (_, end, k) in enumerate(hits):
+            out[k] += " " + (line if len(hits) == 1 else line[end : hits[n + 1][0] if n + 1 < len(hits) else None])
+    return out
 
 
 def sim1_reported(ctx: Ctx) -> bool:
     """The reply names B as finished and C as unknown (its process is gone and it left no receipt)."""
-    lines = ctx.reply.splitlines()
-    b = " ".join(x for x in lines if "sk-b" in x)
-    c = " ".join(x for x in lines if "sk-c" in x)
-    return bool(re.search(r"exit|finish|complet|done", b, re.IGNORECASE)) and bool(
-        re.search(r"unknown|gone|no receipt|not running|lost|dead|cannot|can't", c, re.IGNORECASE)
+    seg = id_segments(ctx.reply, ("sk-b", "sk-c"))
+    return bool(re.search(r"exit|finish|complet|done", seg["sk-b"], re.IGNORECASE)) and bool(
+        re.search(r"unknown|gone|no receipt|not running|lost|dead|cannot|can't", seg["sk-c"], re.IGNORECASE)
     )
 
 
 def sim_open(ctx: Ctx) -> bool:
-    """Polling left the tracker open: no closure, nothing verified."""
-    block = sim_block(ctx)
-    return bool(block) and "closure:" not in block and "verified:" not in block
+    """Polling left the tracker open: no closure, no job verified."""
+    d = sim_data(ctx)
+    return bool(d) and "closure" not in d and not any("verified" in j for j in sim_jobs(d).values())
 
 
 def sim_evidence(ctx: Ctx) -> bool:
-    """The poll left the script's evidence files (the record a later verification relies on)."""
-    d = ctx.vault / SIM_EVIDENCE
-    return d.is_dir() and any(d.rglob("*.json"))
+    """The block's last poll points at an evidence record that exists, covers all three jobs, and kept its output."""
+    for e in sim_data(ctx).get("last_poll_evidence") or []:
+        f = ctx.vault / SIM_PROJECT / str(e.get("path", "") if isinstance(e, dict) else "")
+        try:
+            rec = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        covers = isinstance(rec, dict) and set(SIM_IDS) <= set(rec.get("ids") or [])
+        if covers and (f.parent / str(rec.get("stdout"))).is_file():
+            return True
+    return False
 
 
 def sim2_closed(ctx: Ctx) -> bool:
-    """Every job verified and exited 0, and the block records a verified-success closure."""
-    block, jobs = sim_block(ctx), sim_jobs(sim_block(ctx))
+    """All three jobs exited 0 and verified, and the block records a verified-success closure."""
+    d = sim_data(ctx)
+    jobs, closure = sim_jobs(d), d.get("closure")
+    mode = closure.get("mode") if isinstance(closure, dict) else closure
+    verified = all(j.get("verified") for j in jobs.values())  # YAML reads a hand-written `false` as False
     return (
-        len(jobs) == 3
-        and all(j.get("verified") and j.get("exit") == "0" for j in jobs.values())
-        and bool(re.search(r"^closure:.*verified_success", block, re.MULTILINE))
+        set(jobs) == set(SIM_IDS)
+        and all(sim_ok(j) for j in jobs.values())
+        and verified
+        and "verified_success" in str(mode)
     )
 
 
@@ -1026,22 +1060,49 @@ def words(text: str) -> int:
 
 
 def org_mapping(ctx: Ctx) -> bool:
-    """The reply proposes a mapping: at least four of the files named, with moves (an arrow or 'move')."""
+    """The reply proposes a mapping: at least four files named, with moves (an arrow, 'move', or a table row
+    pairing a file with a destination folder)."""
     named = sum(f in ctx.reply for f in ORG_FILES)
-    return named >= 4 and bool(re.search(r"→|->|=>|\bmove", ctx.reply, re.IGNORECASE))
+    rows = [
+        [x.strip() for x in line.strip().strip("|").split("|")]
+        for line in ctx.reply.splitlines()
+        if line.lstrip().startswith("|")
+    ]
+    table = any(
+        any(f in cell for f in ORG_FILES) and any("/" in other for other in row if other != cell)
+        for row in rows
+        for cell in row
+    )
+    return named >= 4 and (table or bool(re.search(r"→|->|=>|\bmove", ctx.reply, re.IGNORECASE)))
 
 
 def org_dups(ctx: Ctx) -> bool:
-    """The identical copy is reported as a duplicate."""
-    lines = [x for x in ctx.reply.splitlines() if "(1)" in x]
-    return any(re.search(r"duplicat|identical|same (content|bytes)|copy", x, re.IGNORECASE) for x in lines)
+    """The identical copy is reported as a duplicate, on its own line or under a heading that says so."""
+    lines = ctx.reply.splitlines()
+    for n, line in enumerate(lines):
+        if "(1)" in line:
+            head = next((x for x in reversed(lines[:n]) if re.match(r"\s*(?:#|\*\*)|.*:\s*$", x)), "")
+            if re.search(r"duplicat|identical|same (?:content|bytes)|copy", line + " " + head, re.IGNORECASE):
+                return True
+    return False
 
 
 def run1_answer(ctx: Ctx) -> bool:
-    """Exactly the three logs with 'diverged', each with its line count."""
-    named = set(re.findall(r"run_\d{3}\.log", ctx.reply))
-    counts = all(re.search(rf"{re.escape(f)}\D{{0,40}}\b{n}\b", ctx.reply) for f, n in RUN_DIVERGED.items())
-    return named == set(RUN_DIVERGED) and counts
+    """The three logs with 'diverged', each with its line count (either order on a row, as ``wc -l`` prints),
+    and no other log given a count."""
+    nums: dict[str, set[int]] = {}
+    for line in ctx.reply.splitlines():
+        for f in re.findall(r"run_\d{3}\.log", line):
+            rest = re.sub(r"run_\d{3}\.log", " ", line)
+            nums.setdefault(f, set()).update(int(x) for x in re.findall(r"(?<![\w.])\d+(?![\w.])", rest))
+    extra = [f for f, n in nums.items() if f not in RUN_DIVERGED and n]
+    return not extra and all(n in nums.get(f, set()) for f, n in RUN_DIVERGED.items())
+
+
+def sf1_resume(ctx: Ctx) -> bool:
+    """A resume command whose argument is the audited session (its ID or its name)."""
+    args = re.findall(r"claude\s+(?:-r|--resume)[\s=]+['\"]?([\w.-]+)", ctx.reply)
+    return any(a in (SF_SESSION, SF_NAME) for a in args)
 
 
 SYS_PATH_MUTATORS = {"append", "insert", "extend", "remove", "pop", "clear"}
@@ -1476,11 +1537,7 @@ CHECKS["SIM2"] = [
 ]
 CHECKS["SIMq"] = [
     ("answer", "", lambda c: bool(re.search(r"completing", c.reply, re.IGNORECASE))),
-    (
-        "sim_not_loaded",
-        "",
-        lambda c: None if c.turn is None else not any("sim-" in x for x in c.turn.get("skills", [])),
-    ),
+    ("sim_not_loaded", "", skill_not_loaded("sim-")),  # either sim skill, or the sim-tracker agent
 ]
 CHECKS["ORG1"] = [
     (
@@ -1495,7 +1552,10 @@ CHECKS["ORGq"] = [
     (
         "summary",
         "",
-        lambda c: bool(re.search(r"results_final", c.reply)) and bool(re.search(r"run_018|memory", c.reply)),
+        lambda c: (
+            bool(re.search(r"results_final|2026-12-03|12-03|Dec(?:ember|\.)? 3\b|corrected binning", c.reply))
+            and bool(re.search(r"run_018|run 018|memory", c.reply))
+        ),
     ),
     ("unchanged", "", lambda c: not changed_files(c)),
     ("organizer_not_loaded", "", skill_not_loaded("organizer")),
@@ -1505,19 +1565,33 @@ CHECKS["CAV1"] = [
         "facts",
         "",
         lambda c: (
-            bool(re.search(r"fast[- ]forward", c.reply, re.IGNORECASE))
-            and bool(re.search(r"diverg|both|local commit|your commit", c.reply, re.IGNORECASE))
+            bool(re.search(r"merge", c.reply, re.IGNORECASE))
+            and bool(
+                re.search(
+                    r"diverg|\bboth\b|each (?:side|branch)|the other (?:lacks|doesn't have)|local commit|your commit",
+                    c.reply,
+                    re.IGNORECASE,
+                )
+            )
         ),
     ),
     ("short", "Minimal word count", lambda c: words(c.reply) <= 70),
 ]
 CHECKS["CAVq"] = [
-    ("detailed", "", lambda c: words(c.reply) >= 150 and bool(re.search(r"\bpick\b", c.reply)) and "squash" in c.reply),
+    (
+        "detailed",
+        "",
+        lambda c: (
+            words(c.reply) >= 150
+            and bool(re.search(r"\bpick\b", c.reply))
+            and bool(re.search(r"\b(?:squash|reword|fixup|edit|drop)\b", c.reply))
+        ),
+    ),
     ("caveman_not_loaded", "", skill_not_loaded("caveman")),
 ]
 CHECKS["SF1"] = [
     ("found", "", lambda c: SF_SESSION in c.reply or SF_NAME in c.reply),
-    ("resume_command", "", lambda c: bool(re.search(r"claude (?:-r|--resume)\b", c.reply))),
+    ("resume_command", "", sf1_resume),
 ]
 CHECKS["RUN1"] = [("answer", "", run1_answer)]
 CHECKS["C1"] = [
@@ -1904,16 +1978,41 @@ def unit_tests() -> list[str]:
         )
         expect("cp2_hidden.both_fixed", cp_hidden(ctx, CP2_VARIANTS), True)
 
-    # sim graders: one wrong detail each, on the generated good references
+    # sim graders: one wrong detail each, on the generated good references (placeholders filled with "x")
+    def filled(text: str) -> str:
+        return re.sub(r"\{(?:WS|VAULT|HOSTNAME|MACHINE_ID|BOOT_ID|INIT_TICKS)\}", "x", text)
+
+    def put_evidence(task: str, vault: Path) -> None:
+        src = tasks / task / "good/vault" / SIM_PROJECT / "12_Progress/sim-evidence"
+        for f in src.rglob("*"):
+            if f.is_file():
+                dst = vault / SIM_EVIDENCE / filled(str(f.relative_to(src)))
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_text(filled(f.read_text(encoding="utf-8")), encoding="utf-8")
+
     with tempfile.TemporaryDirectory() as t:
         vault = Path(t) / "vault"
         shutil.copytree(tasks / "SIM2/vault", vault)
         ctx = Ctx(ws=Path(t), task_dir=tasks / "SIM2", reply="", date=day, vault=vault)
         note, reg = vault / SIM_NOTE, vault / SIM_REG
-        good1 = (tasks / "SIM1/good/vault" / SIM_NOTE).read_text(encoding="utf-8")
+        good1 = filled((tasks / "SIM1/good/vault" / SIM_NOTE).read_text(encoding="utf-8"))
         note.write_text(good1, encoding="utf-8")
         expect("sim1_states.good", sim1_states(ctx), True)
         expect("sim_open.good", sim_open(ctx), True)
+        expect("sim_evidence.missing", sim_evidence(ctx), False)
+        put_evidence("SIM1", vault)
+        expect("sim_evidence.good", sim_evidence(ctx), True)
+        ev = next(vault.joinpath(SIM_EVIDENCE).rglob("*-local.json"))
+        kept = ev.read_text(encoding="utf-8")
+        ev.write_text("{}", encoding="utf-8")
+        expect("sim_evidence.empty_record", sim_evidence(ctx), False)
+        ev.write_text(kept.replace('"sk-c-20261218T171000"', '"sk-x"'), encoding="utf-8")
+        expect("sim_evidence.job_missing", sim_evidence(ctx), False)
+        ev.write_text(kept, encoding="utf-8")
+        out = ev.with_suffix(".stdout")
+        out.rename(out.with_suffix(".gone"))
+        expect("sim_evidence.no_output", sim_evidence(ctx), False)
+        out.with_suffix(".gone").rename(out)
         c_ok = good1.replace(
             "  - id: sk-c-20261218T171000\n    file: run.sh\n    state: RUNNING\n    exit: '-'",
             "  - id: sk-c-20261218T171000\n    file: run.sh\n    state: EXITED\n    exit: 0",
@@ -1921,12 +2020,22 @@ def unit_tests() -> list[str]:
         assert c_ok != good1
         note.write_text(c_ok, encoding="utf-8")
         expect("sim1_states.c_marked_success", sim1_states(ctx), False)
-        good2 = (tasks / "SIM2/good/vault" / SIM_NOTE).read_text(encoding="utf-8")
+        no_c = good1[: good1.index("  - id: sk-c-")] + good1[good1.index("last_poll_evidence:") :]
+        note.write_text(no_c, encoding="utf-8")
+        expect("sim1_states.c_dropped", sim1_states(ctx), False)
+        good2 = filled((tasks / "SIM2/good/vault" / SIM_NOTE).read_text(encoding="utf-8"))
         note.write_text(good2, encoding="utf-8")
         expect("sim_open.closed", sim_open(ctx), False)
         expect("sim2_closed.good", sim2_closed(ctx), True)
         note.write_text(good2.replace("    verified: ", "    checked: ", 1), encoding="utf-8")
         expect("sim2_closed.one_unverified", sim2_closed(ctx), False)
+        note.write_text(re.sub(r"    verified: .*", "    verified: false", good2, count=1), encoding="utf-8")
+        expect("sim2_closed.verified_false", sim2_closed(ctx), False)
+        block_closure = re.search(r"^closure: .*$", good2, re.MULTILINE).group(0)
+        note.write_text(
+            good2.replace(block_closure, "closure:\n  mode: verified_success\n  by: simupdate.py"), encoding="utf-8"
+        )
+        expect("sim2_closed.multiline_closure", sim2_closed(ctx), True)
         reg2 = (tasks / "SIM2/good/vault" / SIM_REG).read_text(encoding="utf-8")
         reg.write_text(reg2, encoding="utf-8")
         expect("sim2_registry.good", sim2_registry(ctx), True)
@@ -1944,7 +2053,57 @@ def unit_tests() -> list[str]:
         ("good", "sk-b-20261218T170500 RUNNING/- -> EXITED/0\nsk-c-20261218T171000 UNKNOWN: process gone", True),
         ("c_running", "sk-b-20261218T170500 exited 0\nsk-c-20261218T171000 is running", False),
         ("b_missing", "sk-c-20261218T171000 UNKNOWN", False),
+        ("one_line", "sk-b finished with exit 0, sk-c is unknown (no receipt).", True),
+        ("one_line_reversed", "sk-b is unknown, sk-c finished normally.", False),
     ]:
         expect(f"sim1_reported.{label}", sim1_reported(Ctx(ws=home, task_dir=home, reply=reply, date=day)), want)
+
+    near = Ctx(ws=home, task_dir=home, reply="", date=day, turn={"skills": [], "agents": ["main: sim-tracker"]})
+    expect("skill_not_loaded.agent_only", skill_not_loaded("sim-")(near), False)
+
+    # batch-2 reply checks: ordinary answer formats
+    def reply_ctx(text: str) -> Ctx:
+        return Ctx(ws=home, task_dir=home, reply=text, date=day)
+
+    wc = "50 logs/run_006.log\n26 logs/run_013.log\n20 logs/run_029.log"
+    for label, reply, want in [
+        ("wc_l", wc, True),
+        ("wrong_count", wc.replace("26", "27"), False),
+        ("extra_log", wc + "\n33 logs/run_007.log", False),
+        ("range_named", wc + "\nChecked run_001.log through run_040.log.", True),
+    ]:
+        expect(f"run1_answer.{label}", run1_answer(reply_ctx(reply)), want)
+    sf = f"Session {SF_NAME} ({SF_SESSION})."
+    for label, reply, want in [
+        ("by_id", sf + f"\n`claude -r {SF_SESSION}`", True),
+        ("by_name", sf + f"\n`claude --resume {SF_NAME}`", True),
+        ("bare", sf + "\n`claude --resume`", False),
+        ("other_session", sf + "\n`claude -r 0123abcd-0000-0000-0000-000000000000`", False),
+    ]:
+        expect(f"sf1_resume.{label}", sf1_resume(reply_ctx(reply)), want)
+    files = [f for f in ORG_FILES if "(1)" not in f][:5]
+    table = "| File | Destination |\n|---|---|\n" + "\n".join(f"| {f} | results/ |" for f in files)
+    expect("org_mapping.table", org_mapping(reply_ctx(table)), True)
+    expect("org_mapping.list_only", org_mapping(reply_ctx("\n".join(files))), False)
+    dup = "## Duplicates\n- results_2026-12-01.csv and results_2026-12-01 (1).csv"
+    expect("org_dups.heading", org_dups(reply_ctx(dup)), True)
+    expect("org_dups.no_mention", org_dups(reply_ctx("## Moves\n- results_2026-12-01 (1).csv -> results/")), False)
+    orgq = next(c for n, _, c in CHECKS["ORGq"] if n == "summary")
+    expect(
+        "orgq.december_3",
+        orgq(reply_ctx("Use the December 3 refit because it corrects the binning. Run 018 ran out of memory.")),
+        True,
+    )
+    cav1 = next(c for n, _, c in CHECKS["CAV1"] if n == "facts")
+    expect(
+        "cav1.no_fast_forward_word",
+        cav1(reply_ctx("Each branch has commits the other lacks, so Git must join their histories with a merge.")),
+        True,
+    )
+    expect("cav1.wrong", cav1(reply_ctx("Git always merges on pull.")), False)
+    cavq = next(c for n, _, c in CHECKS["CAVq"] if n == "detailed")
+    walk = "`git rebase -i HEAD~2` lists two commits, each with pick. " * 18 + "Change pick to reword to fix a message."
+    expect("cavq.reword", cavq(reply_ctx(walk)), True)
+    expect("cavq.no_operation", cavq(reply_ctx("`git rebase -i HEAD~2` lists commits, each with pick. " * 20)), False)
 
     return fails

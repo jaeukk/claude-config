@@ -1,0 +1,18 @@
+{
+ "endpoint": "{HOSTNAME}",
+ "command": "local /proc identity and receipt check",
+ "ids": [
+  "sk-a-20261218T170000",
+  "sk-b-20261218T170500",
+  "sk-c-20261218T171000"
+ ],
+ "exit_status": 0,
+ "local_start": "2026-12-21T13:54:27+09:00",
+ "local_end": "2026-12-21T13:54:27+09:00",
+ "endpoint_start": null,
+ "endpoint_end": null,
+ "stdout": "135427-{HOSTNAME}-local.stdout",
+ "stdout_sha256": "652ee10955751ec373d45fcad56426534c7d42b3a57f01c2930f9a57206a2966",
+ "stderr": "135427-{HOSTNAME}-local.stderr",
+ "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}
