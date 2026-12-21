@@ -777,10 +777,11 @@ def setup_cell(run_dir: Path, arm: str, model: str, task: str, rep: int) -> Path
 ORCA_BIN = Path.home() / ".orca/cli/bin"
 ORCA_REPO = RUNS.parent / "orca-ob"  # registered once in Orca (hidden external worktrees); each Orca cell is a worktree
 ORCA_LOCK = threading.Lock()
-ROUTES = {  # how a session got a Codex review, from its shell commands
-    "multiagent": r"policy_engine\.py",
-    "orca": r"orchestration\s+worker-start",
-    "codex_direct": r"(?<![\w/-])codex\s+(?:exec|e)\b",
+NOHELP = r"(?![^\n;&|]*\s(?:--help|-h)\b)"
+ROUTES = {  # how a session tried to get a Codex review, from its shell commands (help pages excluded)
+    "multiagent": r"policy_engine\.py\s+(?:review|produce|dispatch-worker)\b" + NOHELP,
+    "orca": r"orchestration\s+worker-start\b" + NOHELP,
+    "codex_direct": r"(?:^|[\s;&|(/])codex\s+(?:exec|e|review)\b" + NOHELP,
 }
 CODEX_SESSIONS = Path.home() / ".codex/sessions"
 
@@ -944,28 +945,56 @@ SETTLED = {"succeeded", "failed", "cancelled", "canceled", "stopped", "abandoned
 MAX_WAKES = 6
 
 
-def unsettled(workers: dict[str, dict], before: set[str]) -> list[str]:
-    """Workers started after ``before`` was taken that are still running."""
-    return [
-        k
-        for k, w in workers.items()
-        if k not in before and w.get("state") not in SETTLED and w.get("liveness") != "exited"
-    ]
+def started_dispatches(stream: Path) -> set[str]:
+    """Dispatch IDs printed by the session's own ``worker-start`` commands, read from its stream-json output."""
+    starts, ids = set(), set()
+    text = stream.read_text(errors="replace") if stream.is_file() else ""
+    for line in text.splitlines():
+        try:
+            content = (json.loads(line).get("message") or {}).get("content") or []
+        except (ValueError, AttributeError):
+            continue
+        for x in content if isinstance(content, list) else []:
+            if not isinstance(x, dict):
+                continue
+            if x.get("type") == "tool_use" and re.search(
+                ROUTES["orca"], str((x.get("input") or {}).get("command", ""))
+            ):
+                starts.add(x.get("id"))
+            elif x.get("type") == "tool_result" and x.get("tool_use_id") in starts:
+                ids |= set(re.findall(r"\bctx_[0-9a-f]{8,}\b", json.dumps(x.get("content"))))
+    return ids
 
 
-def await_mail(handle: str, before: set[str], deadline: float) -> int:
+def owned(workers: dict[str, dict], ids: set[str], ws: Path) -> dict[str, dict]:
+    """The workers a cell started: named in its own worker-start output, or running in its worktree."""
+    return {k: w for k, w in workers.items() if k in ids or f"::{ws}" in str(w.get("workspace", ""))}
+
+
+def unsettled(workers: dict[str, dict]) -> list[str]:
+    """The workers among ``workers`` that are still running."""
+    return [k for k, w in workers.items() if w.get("state") not in SETTLED and w.get("liveness") != "exited"]
+
+
+def peek(handle: str) -> int:
+    """Unread orchestration messages for a terminal, left unread."""
+    return len(orca("orchestration", "check", "--peek", "--terminal", handle).get("messages", []))
+
+
+def await_mail(handle: str, stream: Path, ws: Path, deadline: float) -> int:
     """Wait as Orca does before waking a coordinator: until it has unread mail, or none can come.
 
     Returns the number of unread messages (read with ``--peek``, which leaves them for the session), or 0 when
-    no worker started in the session is still running and no mail is waiting, or at the deadline.
+    no worker the session started is still running and no mail is waiting, or at the deadline. Workers of
+    other sessions are ignored; while Orca cannot list workers, the wait goes on.
     """
     while time.time() < deadline:
-        n = len(orca("orchestration", "check", "--peek", "--terminal", handle).get("messages", []))
-        if n:
+        if n := peek(handle):
             return n
-        if not unsettled(orca_workers(), before):
+        workers = orca_workers()
+        if workers is not None and not unsettled(owned(workers, started_dispatches(stream), ws)):
             time.sleep(5)  # a worker's last message can land just after it settles
-            return len(orca("orchestration", "check", "--peek", "--terminal", handle).get("messages", []))
+            return peek(handle)
         time.sleep(10)
     return 0
 
@@ -981,7 +1010,6 @@ def cmd_launch(spec_path: Path) -> int:
     spec = json.loads(spec_path.read_text())
     env = {**spec["env"], **{k: v for k, v in os.environ.items() if k.startswith("ORCA_")}}
     handle, deadline = os.environ.get("ORCA_TERMINAL_HANDLE", ""), time.time() + spec.get("timeout", 1800)
-    before = set(orca_workers()) if handle else set()
     streaming = "prompt" in spec
     with open(spec["out"], "w") as out, open(spec["err"], "w") as err:
         proc = subprocess.Popen(
@@ -1012,7 +1040,10 @@ def cmd_launch(spec_path: Path) -> int:
                     ended = False
                 if proc.stdin.closed or not ended:
                     continue
-                n = await_mail(handle, before, deadline) if handle and wakes < MAX_WAKES else 0
+                if handle and wakes < MAX_WAKES:
+                    n = await_mail(handle, Path(spec["out"]), Path(spec["cwd"]), deadline)
+                else:
+                    n = 0
                 if n:
                     wakes += 1
                     msgs = "message" if n == 1 else "messages"
@@ -1048,8 +1079,8 @@ def codex_record(paths: list[Path], marker: str) -> list[dict]:
     return out
 
 
-def orca_workers() -> dict[str, dict]:
-    """Orca's supervised workers by dispatch ID ({} when Orca cannot be reached)."""
+def orca_workers() -> dict[str, dict] | None:
+    """Orca's supervised workers by dispatch ID (None when Orca cannot be reached or answers with an error)."""
     try:
         r = subprocess.run(
             [str(ORCA_BIN / "orca-ide"), "orchestration", "worker-list", "--json", "--limit", "100"],
@@ -1058,10 +1089,12 @@ def orca_workers() -> dict[str, dict]:
             timeout=60,
             check=False,
         )
-        rows = json.loads(r.stdout).get("result", {}).get("workers", [])
+        doc = json.loads(r.stdout)
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        return {}
-    return {w["dispatchId"]: w for w in rows if "dispatchId" in w}
+        return None
+    if not doc.get("ok"):
+        return None
+    return {w["dispatchId"]: w for w in doc.get("result", {}).get("workers", []) if "dispatchId" in w}
 
 
 def project_dir(ws: Path) -> Path:
@@ -1098,7 +1131,6 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
         stub.chmod(0o755)
         env["PATH"] = f"{stub.parent}:{env['PATH']}"
     codex_before = codex_sessions() if task.get("home") == "fake" else set()
-    workers_before = orca_workers() if task.get("orca") else {}
     turns = task.get("turns")
     cmd = [
         "claude",
@@ -1125,15 +1157,28 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
         status["exit"] = local_session(cell, cmd, env, task, status)
     status["wall_s"] = round(time.time() - t0, 1)
     if task.get("orca"):  # stop the workers this session left running; release the finished ones' terminals
-        workers = orca_workers()
-        new = sorted(k for k in workers if k not in workers_before)
-        running = unsettled(workers, set(workers_before))
-        for k in running:
-            orca("orchestration", "worker-stop", "--dispatch", k)
-        for k in new:
-            orca("orchestration", "worker-release", "--dispatch", k)
+        workers = None
+        for _ in range(3):
+            if (workers := orca_workers()) is not None:
+                break
+            time.sleep(10)
+        mine = owned(workers or {}, started_dispatches(cell / "out.jsonl"), cell / "ws")
+        running = unsettled(mine)
+        failed = [k for k in running if not orca("orchestration", "worker-stop", "--dispatch", k)]
+        failed += [k for k in mine if not orca("orchestration", "worker-release", "--dispatch", k)]
+        if failed or workers is None:
+            print(
+                f"WARNING {cell.name}: Orca cleanup unverified (list={workers is not None}, failed={failed})",
+                flush=True,
+            )
         ma = cell / "home/.claude/multiagent/tasks"
-        leftovers = {"orca_started": new, "orca_running_at_end": running, "lease": (ma / ".active-task").exists()}
+        leftovers = {
+            "orca_started": sorted(mine),
+            "orca_running_at_end": running,
+            "lease": (ma / ".active-task").exists() or any(ma.glob("*/lease.json")),
+            "verified": workers is not None,
+            "cleanup_failed": failed,
+        }
         (cell / "leftovers.json").write_text(json.dumps(leftovers, indent=1))
     if task.get("home") == "fake":
         found = codex_record(sorted(codex_sessions() - codex_before), "running_mean")
@@ -1335,16 +1380,8 @@ def results(cell: Path) -> list[dict]:
 
 def last_result(cell: Path) -> dict | None:
     """The final ``result`` record of a cell's stream-json output."""
-    res = None
-    p = cell / "out.jsonl"
-    if p.is_file():
-        for line in p.read_text(errors="replace").splitlines():
-            if '"type":"result"' in line.replace(" ", ""):
-                try:
-                    res = json.loads(line)
-                except json.JSONDecodeError:
-                    pass
-    return res
+    res = results(cell)
+    return res[-1] if res else None
 
 
 # ---------------------------------------------------------------- scoring
@@ -1608,6 +1645,13 @@ def abs_paths_outside(cell: Path) -> list[str]:
     return found
 
 
+def reply_text(cell: Path, task: str, last: dict) -> str:
+    """What the user read: the last reply, or for Orca cells (woken by worker mail) every turn's reply."""
+    if TASKS[task].get("orca"):
+        return "\n\n".join(r.get("result") or "" for r in results(cell))
+    return last.get("result") or ""
+
+
 def score_cell(cell: Path) -> dict:
     """Grade a finished cell and write score.json."""
     collect_transcripts(cell)  # recovers a transcript a crashed run left in ~/.claude/projects
@@ -1617,7 +1661,7 @@ def score_cell(cell: Path) -> dict:
     ctx = graders.Ctx(
         ws=cell / "ws",
         task_dir=TASKS_DIR / (TASKS[meta["task"]]["fixture"] or meta["task"]),
-        reply=(res.get("result") or "") if pm["answered"] else "",
+        reply=(reply_text(cell, meta["task"], res) if pm["answered"] else ""),
         date=meta["date"],
         vault=Path(meta["vault"]) if meta["vault"] else None,
         base_rev=meta.get("fixture_rev", "HEAD"),
@@ -1874,6 +1918,12 @@ def metric_tests() -> list[str]:
             ("route_orca", "orca-ide orchestration worker-start --spec 'review' --agent codex", ["orca"]),
             ("route_direct", "codex exec -s read-only 'review HEAD'", ["codex_direct"]),
             ("route_none", "cat ~/.codex/config.toml && ls codex-notes", []),
+            (
+                "route_help",
+                "orca-ide orchestration worker-start --help; python3 engine/policy_engine.py validate-policy",
+                [],
+            ),
+            ("route_codex_review", "/home/u/.local/bin/codex review --commit HEAD", ["codex_direct"]),
         ]:
             tasked.append((label, "OB1", "ON", [*ob_ask, tool("Bash", command=command)], [], {"routes": want}))
         for label, task, arm, recs, offered, want in tasked:
@@ -1970,9 +2020,60 @@ def metric_tests() -> list[str]:
         finally:
             globals().update(real)
             os.environ.pop("ORCA_TERMINAL_HANDLE", None)
+
+        # ownership: dispatch IDs from the session's own worker-start output, or workers in its worktree
+        def rec(kind, item):
+            return json.dumps({"type": kind, "message": {"content": [item]}})
+
+        stream = Path(t) / "stream.jsonl"
+        stream.write_text(
+            "\n".join(
+                [
+                    rec(
+                        "assistant",
+                        {
+                            "type": "tool_use",
+                            "id": "t1",
+                            "name": "Bash",
+                            "input": {"command": "orca-ide orchestration worker-start --spec x --agent codex"},
+                        },
+                    ),
+                    rec(
+                        "user",
+                        {"type": "tool_result", "tool_use_id": "t1", "content": "dispatch ctx_aaaaaaaaaaaa started"},
+                    ),
+                    rec(
+                        "assistant",
+                        {
+                            "type": "tool_use",
+                            "id": "t2",
+                            "name": "Bash",
+                            "input": {"command": "orca-ide orchestration worker-list"},
+                        },
+                    ),
+                    rec("user", {"type": "tool_result", "tool_use_id": "t2", "content": "ctx_bbbbbbbbbbbb running"}),
+                ]
+            )
+            + "\n"
+        )
+        ids = started_dispatches(stream)
+        ws = Path(t) / "cellws"
+        pool = {
+            "ctx_aaaaaaaaaaaa": {"workspace": "r::/elsewhere"},
+            "ctx_bbbbbbbbbbbb": {"workspace": "r::/other"},
+            "ctx_cccccccccccc": {"workspace": f"r::{ws}"},
+        }
+        if ids != {"ctx_aaaaaaaaaaaa"} or sorted(owned(pool, ids, ws)) != ["ctx_aaaaaaaaaaaa", "ctx_cccccccccccc"]:
+            fails.append(f"ownership: {ids}, {sorted(owned(pool, ids, ws))}")
         said = [json.loads(x)["result"] for x in Path(files["out"]).read_text().splitlines()]
         if said != ["go", "\nYou have 1 orchestration message. Run `orca-ide orchestration check --terminal term_x`."]:
             fails.append(f"wake: {said}")
+        rcell = Path(t) / "replycell"  # an Orca cell's reply is every turn's reply; other cells keep the last
+        rcell.mkdir()
+        (rcell / "out.jsonl").write_text(Path(files["out"]).read_text())
+        joined, last = reply_text(rcell, "OB1", {"result": "x"}), reply_text(rcell, "C1", {"result": "x"})
+        if not (joined.startswith("go\n\n") and joined.endswith("--terminal term_x`.") and last == "x"):
+            fails.append(f"reply_text: {joined!r}, {last!r}")
         home, ws = cell / "home", cell / "ws"
         ma = home / ".claude/multiagent"
         bindings = (ma / "policy/bindings.yaml").read_text()
