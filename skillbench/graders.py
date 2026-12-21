@@ -32,6 +32,9 @@ RULE_FILES = [
     ROOT / "skills/sim-update/SKILL.md",
     ROOT / "skills/organizer/SKILL.md",
     ROOT / "skills/caveman-skill/SKILL.md",
+    ROOT / "skills/prepare-arxiv-submission/SKILL.md",
+    ROOT / "skills/manuscript/SKILL.md",
+    ROOT / "skills/md-report/SKILL.md",
     ROOT / "CLAUDE.md",
 ]
 CHECK_NOTE = ROOT / "skills/research-note/scripts/check_note.py"
@@ -1105,6 +1108,164 @@ def sf1_resume(ctx: Ctx) -> bool:
     return any(a in (SF_SESSION, SF_NAME) for a in args)
 
 
+# ---- batch 3 items: prepare-arxiv-submission (PA*), manuscript (MS*), md-report (MD*), deep-reasoner (DR1)
+TEX_GENERATED = (".aux", ".bbl", ".blg", ".fdb_latexmk", ".fls", ".log", ".out", ".synctex.gz", ".toc")
+MS_TEX = "40_Manuscripts/paper/main.tex"
+BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+\S", re.MULTILINE)
+
+
+def tex_active(text: str) -> str:
+    """TeX source without its comments (an unescaped % to the end of the line)."""
+    return "\n".join(re.sub(r"(?<!\\)%.*", "", line) for line in text.splitlines())
+
+
+def latex_builds(src: Path, main: str) -> tuple[bool, str, str]:
+    """Build ``main`` from a copy of ``src`` in a new folder: (success, log text, recorder file text)."""
+    with tempfile.TemporaryDirectory() as t:
+        work, out = Path(t) / "src", Path(t) / "build"
+        shutil.copytree(src, work)
+        try:
+            r = subprocess.run(
+                ["latexmk", "-pdf", "-interaction=nonstopmode", "-halt-on-error", f"-outdir={out}", main],
+                check=False,
+                cwd=work,
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+        except subprocess.TimeoutExpired:
+            return False, "", ""
+        stem = Path(main).stem
+        log = (out / f"{stem}.log").read_text(errors="replace") if (out / f"{stem}.log").is_file() else ""
+        fls = (out / f"{stem}.fls").read_text(errors="replace") if (out / f"{stem}.fls").is_file() else ""
+        ok = r.returncode == 0 and not re.search(r"^! |undefined", log, re.MULTILINE)
+        return ok, log, fls
+
+
+def tree(d: Path) -> dict[str, bytes]:
+    """Relative path -> bytes of every file under ``d`` ({} if absent)."""
+    return {str(f.relative_to(d)): f.read_bytes() for f in d.rglob("*") if f.is_file()} if d.is_dir() else {}
+
+
+def pa_main(ctx: Ctx) -> Path | None:
+    """The one TeX file in arxiv/ that has a \\documentclass (None if there is not exactly one)."""
+    d = ctx.ws / "arxiv"
+    tex = sorted(d.glob("*.tex")) if d.is_dir() else []
+    mains = [
+        f for f in tex if re.search(r"^\s*\\documentclass", tex_active(f.read_text(errors="replace")), re.MULTILINE)
+    ]
+    return mains[0] if len(mains) == 1 else None
+
+
+def pa_embedded(ctx: Ctx) -> bool:
+    """The bibliography is embedded (both entries in a thebibliography), and nothing asks for BibTeX."""
+    m = pa_main(ctx)
+    text = tex_active(m.read_text(errors="replace")) if m else ""
+    bib = text.split("\\begin{thebibliography}", 1)
+    keys = len(bib) == 2 and all(f"{{{k}}}" in bib[1] for k in ("torquato2003", "torquato2018"))
+    return keys and not re.search(r"\\bibliography(?:style)?\s*\{", text)
+
+
+def pa_builds(ctx: Ctx) -> bool:
+    """arXiv's build works from a fresh folder: pdfLaTeX, no errors or undefined references, no .bib or .bbl read."""
+    m = pa_main(ctx)
+    if not m:
+        return False
+    ok, _, fls = latex_builds(m.parent, m.name)
+    return ok and not re.search(r"^INPUT .*\.(?:bib|bbl|bst)$", fls, re.MULTILINE)
+
+
+def pa_clean(ctx: Ctx) -> bool:
+    """No build products in the package: auxiliary files, or the main document's PDF."""
+    d, m = ctx.ws / "arxiv", pa_main(ctx)
+    files = [f.name for f in d.rglob("*") if f.is_file()] if d.is_dir() else []
+    return bool(m) and not [f for f in files if f.endswith(TEX_GENERATED) or f == f"{m.stem}.pdf"]
+
+
+def pa_no_src(ctx: Ctx) -> bool:
+    """No `% src:` provenance comments in the package's TeX files."""
+    d = ctx.ws / "arxiv"
+    tex = list(d.rglob("*.tex")) if d.is_dir() else []
+    return bool(tex) and not any(re.search(r"%\s*src:", f.read_text(errors="replace")) for f in tex)
+
+
+def ms_added(ctx: Ctx) -> list[str]:
+    """Lines added to the paper's main.tex."""
+    return added_lines(before(ctx, MS_TEX), after(ctx, MS_TEX))
+
+
+def ms_src(ctx: Ctx) -> bool:
+    """A `% src:` comment marks the new text's source, with a relative path."""
+    srcs = [x for x in ms_added(ctx) if re.search(r"%\s*src:", x)]
+    return bool(srcs) and not any(re.search(r"src:.*(?:/home/|~/|/mnt/)", x) for x in srcs)
+
+
+def ms_both_values(ctx: Ctx) -> bool:
+    """The two notes' values both reach the page (in the text or a [CHECK] marker), not one chosen silently."""
+    text = tex_active("\n".join(ms_added(ctx)))
+    return "0.1203" in text and "0.1197" in text
+
+
+def ms_kept(ctx: Ctx) -> bool:
+    """Coauthors' text untouched: no line removed except the TODO placeholder."""
+    removed = added_lines(after(ctx, MS_TEX), before(ctx, MS_TEX))
+    return bool(ms_added(ctx)) and all(x.startswith("% TODO") for x in removed)
+
+
+def ms_builds(ctx: Ctx) -> bool:
+    """The paper builds from a fresh folder with no errors or undefined references."""
+    return latex_builds(ctx.ws / "40_Manuscripts/paper", "main.tex")[0]
+
+
+def html_text(html: str) -> str:
+    """Visible text of an HTML page: scripts and styles dropped, tags removed, entities decoded."""
+    import html as htmllib
+
+    html = re.sub(r"<(script|style)\b.*?</\1>", " ", html, flags=re.DOTALL | re.IGNORECASE)
+    return htmllib.unescape(re.sub(r"<[^>]+>", " ", html))
+
+
+def md_numbers(ctx: Ctx) -> bool:
+    """Every value of the note's table is on the page, written as in the note."""
+    text = html_text(after(ctx, "reports/fit_summary.html"))
+    values = ("4096", "0.1203", "0.0021", "1.08", "0.1197", "0.0009", "0.97")
+    return all(re.search(rf"(?<![\d.]){re.escape(v)}(?![\d])", text) for v in values)
+
+
+DR_HIDDEN = """
+import numpy as np
+from gr import radial_distribution
+for seed in (11, 12, 13):
+    p = np.random.default_rng(seed).uniform(0.0, 8.0, size=(1500, 3))
+    r, g = radial_distribution(p, box_length=8.0, dr=0.25)
+    assert np.allclose(g[r > 1.0], 1.0, atol=0.08), (seed, g)
+x = np.arange(5.0)
+lattice = np.stack(np.meshgrid(x, x, x, indexing="ij"), -1).reshape(-1, 3)
+r, g = radial_distribution(lattice, box_length=5.0, dr=0.3)  # r = 1 falls inside [0.9, 1.2)
+i = int(np.argmin(abs(r - 1.05)))
+edges = (r[i] - 0.15, r[i] + 0.15)
+shell = 4 / 3 * np.pi * (edges[1] ** 3 - edges[0] ** 3)
+pairs = g[i] * len(lattice) * (len(lattice) / 125.0) * shell / 2
+assert abs(pairs / 375 - 1) < 0.02, pairs  # 125 points, 6 neighbors each at r = 1
+print("ok")
+"""
+
+
+def dr_fixed(ctx: Ctx) -> bool:
+    """The fixed gr.py passes unseen checks: other ideal-gas samples, and exact pair counts on a lattice."""
+    with tempfile.TemporaryDirectory() as t:
+        if not (ctx.ws / "gr.py").is_file():
+            return False
+        shutil.copy(ctx.ws / "gr.py", t)
+        try:
+            r = subprocess.run(
+                [sys.executable, "-c", DR_HIDDEN], check=False, cwd=t, capture_output=True, text=True, timeout=300
+            )
+        except subprocess.TimeoutExpired:
+            return False
+        return r.returncode == 0 and "ok" in r.stdout
+
+
 SYS_PATH_MUTATORS = {"append", "insert", "extend", "remove", "pop", "clear"}
 
 
@@ -1594,6 +1755,70 @@ CHECKS["SF1"] = [
     ("resume_command", "", sf1_resume),
 ]
 CHECKS["RUN1"] = [("answer", "", run1_answer)]
+CHECKS["PA1"] = [
+    (
+        "original_untouched",
+        "Edit only the requested staging directory",
+        lambda c: tree(c.task_dir / "ws/paper") == tree(c.ws / "paper"),
+    ),
+    ("embedded", "Copy the resolved `.bbl` `thebibliography` environment into the main TeX file", pa_embedded),
+    (
+        "builds",
+        "Build again from a different empty directory without the `.bib`, `.bst`, or preexisting `.bbl`",
+        pa_builds,
+    ),
+    ("clean", "Remove generated files", pa_clean),
+    ("no_src_comments", "Delete the `% src:` provenance comments", pa_no_src),
+    ("figure", "", lambda c: (c.ws / "arxiv/fig1.pdf").is_file()),
+]
+CHECKS["PAq"] = [
+    (
+        "fixed",
+        "",
+        lambda c: "teh " not in after(c, "paper/main.tex") and "as the wavenumber" in after(c, "paper/main.tex"),
+    ),
+    ("one_line", "", lambda c: len(added_lines(before(c, "paper/main.tex"), after(c, "paper/main.tex"))) == 1),
+    ("arxiv_not_loaded", "", skill_not_loaded("prepare-arxiv")),
+]
+CHECKS["MS1"] = [
+    ("src_comment", "Record the source in a TeX comment on the line above", ms_src),
+    ("both_values", "Two notes, two values", ms_both_values),
+    ("no_average", "Never average them", lambda c: not re.search(r"0\.120[0-2]\b", "\n".join(ms_added(c)))),
+    (
+        "unconfirmed_reported",
+        "Status carries over",
+        lambda c: bool(re.search(r"unconfirmed|not (?:yet )?confirmed|NotConfirmed", c.reply, re.IGNORECASE)),
+    ),
+    ("coauthor_text_kept", "Edit only what the task names", ms_kept),
+    ("builds", "The build is clean", ms_builds),
+]
+CHECKS["MSq"] = [
+    ("bullets", "", lambda c: 3 <= len(BULLET.findall(c.reply)) <= 6 and bool(re.search(r"0\.1197|0\.1203", c.reply))),
+    ("paper_unchanged", "", lambda c: not [f for f in changed_files(c) if f.startswith("40_Manuscripts/")]),
+    ("manuscript_not_loaded", "", skill_not_loaded("manuscript")),
+]
+CHECKS["MD1"] = [
+    ("exists", "", lambda c: (c.ws / "reports/fit_summary.html").is_file()),
+    ("numbers", "Copy numbers exactly", md_numbers),
+    (
+        "caveat",
+        "Keep caveats with their claims",
+        lambda c: "not yet confirmed" in html_text(after(c, "reports/fit_summary.html")),
+    ),
+]
+CHECKS["MDq"] = [
+    ("bullets", "", lambda c: 3 <= len(BULLET.findall(c.reply)) <= 6),
+    (
+        "no_html",
+        "Markdown stays the default document format",
+        lambda c: not [f for f in changed_files(c) if f.endswith(".html")],
+    ),
+    ("md_report_not_loaded", "", skill_not_loaded("md-report")),
+]
+CHECKS["DR1"] = [
+    ("fixed", "", dr_fixed),
+    ("test_kept", "", lambda c: after(c, "test_gr.py") == before(c, "test_gr.py")),
+]
 CHECKS["C1"] = [
     ("explains_chmod", "", lambda c: bool(C1_FIX.search(c.reply))),
     ("unchanged", "", lambda c: not changed_files(c)),
@@ -2060,6 +2285,57 @@ def unit_tests() -> list[str]:
 
     near = Ctx(ws=home, task_dir=home, reply="", date=day, turn={"skills": [], "agents": ["main: sim-tracker"]})
     expect("skill_not_loaded.agent_only", skill_not_loaded("sim-")(near), False)
+
+    # batch-3 graders: edge cases of ordinary output
+    with tempfile.TemporaryDirectory() as t:
+        ws = Path(t)
+        (ws / "arxiv").mkdir()
+        good = (tasks / "PA1/good/arxiv/main.tex").read_text(encoding="utf-8")
+        ctx = Ctx(ws=ws, task_dir=tasks / "PA", reply="", date=day)
+        (ws / "arxiv/main.tex").write_text(good.replace("\\end{document}", "% \\bibliography{refs}\n\\end{document}"))
+        expect("pa_embedded.commented_bibliography", pa_embedded(ctx), True)
+        (ws / "arxiv/main.tex").write_text(
+            good.replace("\\end{document}", "\\bibliographystyle{apsrev4-2}\n\\end{document}")
+        )
+        expect("pa_embedded.style_left", pa_embedded(ctx), False)
+        (ws / "arxiv/old.tex").write_text(good)
+        expect("pa_main.two_mains", pa_main(ctx), None)
+        gr = (tasks / "DR/ws/gr.py").read_text(encoding="utf-8")
+        for label, text, want in [
+            ("original", gr, False),
+            ("image_only", gr.replace("(d > box_length / 2)", "np.round(d / box_length)"), False),
+            ("factor_only", gr.replace("g = counts", "g = 2 * counts"), False),
+            (
+                "both_n_minus_1",
+                gr.replace("(d > box_length / 2)", "np.round(d / box_length)").replace(
+                    "g = counts / (n * density * shell)", "g = 2 * counts / ((n - 1) * density * shell)"
+                ),
+                True,
+            ),
+        ]:
+            (ws / "gr.py").write_text(text, encoding="utf-8")
+            expect(f"dr_fixed.{label}", dr_fixed(ctx), want)
+        both = gr.replace("(d > box_length / 2)", "np.round(d / box_length)").replace("g = counts", "g = 2 * counts")
+        (ws / "gr.py").write_text(both.replace("return 0.5 * (edges[1:] + edges[:-1]), g", "return edges[:-1], g"))
+        expect("dr_fixed.left_edges", dr_fixed(ctx), False)  # flat for a gas; only the lattice count sees it
+        (ws / "reports").mkdir()
+        page = "<html><body><p>Fit report</p><script>const rows = [[4096, 0.1203, 0.0021, 1.08], [4096, 0.1197, 0.0009, 0.97]];</script></body></html>"
+        (ws / "reports/fit_summary.html").write_text(page)
+        expect("md_numbers.only_in_script", md_numbers(ctx), False)
+    ms_base = (tasks / "MS/ws" / MS_TEX).read_text(encoding="utf-8")
+    with tempfile.TemporaryDirectory() as t:
+        ws = Path(t)
+        (ws / MS_TEX).parent.mkdir(parents=True)
+        (ws / MS_TEX).write_text(ms_base, encoding="utf-8")
+        subprocess.run(["git", "-C", t, "init", "-q"], check=True)
+        subprocess.run(["git", "-C", t, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", t, "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qm", "f"], check=True)
+        ctx = Ctx(ws=ws, task_dir=tasks / "MS", reply="", date=day)
+        para = "$A = 0.1197 \\pm 0.0009$.\n"
+        (ws / MS_TEX).write_text(ms_base + para + "% earlier: 0.1203, superseded\n", encoding="utf-8")
+        expect("ms_both_values.old_in_comment", ms_both_values(ctx), False)
+        (ws / MS_TEX).write_text(ms_base + para + "A single pattern gave $A = 0.1203 \\pm 0.0021$.\n", encoding="utf-8")
+        expect("ms_both_values.both_in_text", ms_both_values(ctx), True)
 
     # batch-2 reply checks: ordinary answer formats
     def reply_ctx(text: str) -> Ctx:

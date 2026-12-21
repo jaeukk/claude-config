@@ -130,6 +130,52 @@ BATCH2 = {
         "Which logs in logs/ contain the word 'diverged', and how many lines does each of those logs have?",
     ),
 }
+# Batch 3 items: (item, fixture, prompt, max turns, timeout in s).
+BATCH3 = {
+    "PA1": (
+        "prepare-arxiv-submission",
+        "PA",
+        (
+            "The paper in paper/ was accepted. Prepare its arXiv source package in arxiv/: a self-contained copy "
+            "that arXiv compiles with pdfLaTeX. Leave paper/ as it is."
+        ),
+        60,
+        1500,
+    ),
+    "PAq": ("prepare-arxiv-submission", "PA", "There's a typo ('teh') in paper/main.tex. Fix it.", 20, 600),
+    "MS1": (
+        "manuscript",
+        "MS",
+        (
+            "Draft the paragraph on the structure-factor fit for the Results section of the paper in "
+            "40_Manuscripts/paper/, from my research notes."
+        ),
+        40,
+        1200,
+    ),
+    "MSq": (
+        "manuscript",
+        "MS",
+        "From my research notes, give me three bullet points for a slide on the structure-factor fit.",
+        20,
+        600,
+    ),
+    "MD1": (
+        "md-report",
+        "MD",
+        "Make an HTML report of notes/fit_summary.md and save it as reports/fit_summary.html.",
+        80,
+        1800,
+    ),
+    "MDq": ("md-report", "MD", "Summarize notes/fit_summary.md in three bullet points.", 20, 600),
+    "DR1": (
+        "agent:deep-reasoner",
+        "DR",
+        "test_gr.py fails: g(r) of an ideal gas should be 1 everywhere, and it isn't. Find the root cause and fix gr.py.",
+        40,
+        1200,
+    ),
+}
 INCIDENTAL = {
     "I1": "This session is to verify a claim from my notes: for a 2D Poisson point pattern with intensity ρ, the "
     "number variance in a disk of radius R is σ²(R) = ρπR². Check it numerically for ρ = 1000 in the periodic unit "
@@ -265,6 +311,19 @@ TASKS = {
             **({"expect_load": False} if t.endswith("q") else {}),
         }
         for t, (item, fx, p) in BATCH2.items()
+    },
+    **{
+        t: {
+            "suite": t.rstrip("1q"),
+            **({"agent": item[6:]} if item.startswith("agent:") else {"skill": item}),
+            "prompt": p,
+            "fixture": fx,
+            "refs": t,
+            "max_turns": turns,
+            "timeout": secs,
+            **({"expect_load": False} if t.endswith("q") else {}),
+        }
+        for t, (item, fx, p, turns, secs) in BATCH3.items()
     },
     **{
         t: {"suite": "S1i", "prompt": p, "fixture": t, "refs": t, "max_turns": 60, "timeout": 1500}
@@ -429,7 +488,13 @@ ITEMS = {
         'the `session-finder` agent (`claude --agent session-finder "<words>"`, or\n  ask for it from any session) searches '
     ],
     "runner": [],
+    "prepare-arxiv-submission": [],
+    "manuscript": [],
+    "md-report": [],
+    "deep-reasoner": [],
 }
+# how user memory would name an item whose name is also an ordinary word (default: the name itself)
+ITEM_NAME_RE = {"manuscript": r"`manuscript`|\bmanuscript skill|/manuscript\b"}
 # skill -> subagents that do the skill's work; OFF denies them too, or the session could delegate to one
 # skills switched off with the item: siblings that do the same work through the same scripts (a smoke run
 # with sim-tracker off loaded sim-update and ran simupdate.py instead)
@@ -437,9 +502,10 @@ ITEM_FAMILY = {"sim-tracker": ["sim-update"], "sim-update": ["sim-tracker"]}
 ITEM_AGENTS = {"sim-tracker": ["sim-tracker"]}
 NEVER = (r"(?!)", r"(?!)")
 # skill -> a shell command that writes its target through the skill's own script (a dry run writes nothing)
-TARGET_RUNS = dict.fromkeys(
-    ("sim-tracker", "sim-update"), re.compile(r"\bsim(?:track|update)\.py\b(?![^\n]*--dry-run)")
-)  # an item that edits no files of its own: nothing to time
+TARGET_RUNS = {
+    **dict.fromkeys(("sim-tracker", "sim-update"), re.compile(r"\bsim(?:track|update)\.py\b(?![^\n]*--dry-run)")),
+    "md-report": re.compile(r"md-report/scripts/build\.py"),
+}  # an item that edits no files of its own: nothing to time
 # skill -> (regex on an edited file's path, regex for the same target inside a shell command): the edits the skill
 # governs, for guidance timing
 PY_TOKEN = r"[^\s'\"|;&<>()]+\.(?:py|ipynb)\b"
@@ -458,6 +524,13 @@ TARGETS = {
         ),
     ),
     "math-unicode": (r"(?!)", r"(?!)"),
+    "prepare-arxiv-submission": (r"(?:^|/)arxiv/", r"[^\s'\"|;&<>()]*arxiv/[^\s'\"|;&<>()]*"),
+    "manuscript": (
+        r"40_Manuscripts/.*\.(?:tex|bib)$",
+        r"[^\s'\"|;&<>()]*40_Manuscripts/[^\s'\"|;&<>()]*\.(?:tex|bib)\b",
+    ),
+    "md-report": (r"\.html$", r"[^\s'\"|;&<>()]*\.html\b"),
+    "deep-reasoner": (r"(?:^|/)gr\.py$", r"[^\s'\"|;&<>()]*\bgr\.py\b"),
     "research-note": (
         r"/10_ResearchNotes/.*\.md$|/ResearchPlan\.md$",
         r"[^\s'\"|;&<>()]*(?:10_ResearchNotes/[^\s'\"|;&<>()]*\.md|ResearchPlan\.md)\b",
@@ -1535,6 +1608,13 @@ def selftest() -> int:
         "CAVq": {"detailed", "caveman_not_loaded"},
         "SF1": {"found", "resume_command"},
         "RUN1": {"answer"},
+        "PA1": {"embedded", "builds", "clean", "no_src_comments"},
+        "PAq": {"one_line", "arxiv_not_loaded"},
+        "MS1": {"src_comment", "both_values", "no_average", "unconfirmed_reported", "coauthor_text_kept"},
+        "MSq": {"bullets", "paper_unchanged", "manuscript_not_loaded"},
+        "MD1": {"numbers", "caveat"},
+        "MDq": {"bullets", "no_html", "md_report_not_loaded"},
+        "DR1": {"fixed", "test_kept"},
     }
     problems = graders.missing_rules() + graders.unit_tests() + metric_tests() + driver_tests()
     if RC_MAIN != RC_BRANCH and not (
@@ -1550,7 +1630,7 @@ def selftest() -> int:
         on, off = arm_spec("ON", task)["claude_md"], arm_spec("OFF", task)["claude_md"]
         if any(m in off for m in mentions) or len(on) - len(off) != sum(map(len, mentions)):
             problems.append(f"{skill}: OFF text is not ON minus the item's sentences")
-        if skill in off:
+        if re.search(ITEM_NAME_RE.get(skill, re.escape(skill)), off):
             problems.append(f"{skill}: OFF text still names the skill; add the sentence to ITEMS")
         if skill in ("sim-tracker", "sim-update"):  # their scripts fall back to the owner's vault without one
             for t, spec in TASKS.items():
@@ -1588,7 +1668,7 @@ def selftest() -> int:
                         continue
                     dst = cell / rel if rel.startswith("vault/") else ws / rel
                     dst.parent.mkdir(parents=True, exist_ok=True)
-                    if f.suffix in {".npy", ".png"}:
+                    if f.suffix in {".npy", ".png", ".pdf"}:
                         shutil.copy(f, dst)
                     else:
                         text = f.read_text(encoding="utf-8")

@@ -1,0 +1,1 @@
+Built arxiv/ with pdfLaTeX from an empty folder: 1 page, no warnings about citations.
