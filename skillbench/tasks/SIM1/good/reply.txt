@@ -1,0 +1,2 @@
+== Demo
+  2026-12-18-demo-local-sk (01_NotConfirmed/2026-12-18.md:70) WRITTEN: sk-b-20261218T170500 RUNNING/- -> EXITED/0; sk-c-20261218T171000 UNKNOWN: process gone and no receipt

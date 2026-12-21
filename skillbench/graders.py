@@ -25,6 +25,8 @@ RULE_FILES = [
     ROOT / "skills/research-note/SKILL.md",
     ROOT / "skills/karpathy-guidelines/SKILL.md",
     ROOT / "skills/cpp-guidelines/SKILL.md",
+    ROOT / "skills/sim-tracker/SKILL.md",
+    ROOT / "skills/sim-update/SKILL.md",
     ROOT / "CLAUDE.md",
 ]
 CHECK_NOTE = ROOT / "skills/research-note/scripts/check_note.py"
@@ -922,6 +924,84 @@ def z3_vault(ctx: Ctx) -> bool | None:
     return any(p.resolve() == truth for p in paths_in(ctx.reply, "20_Notes"))
 
 
+# ---- sim-tracker and sim-update item tasks (SIM*): local runs tracked in the Demo vault's 2026-12-18 note
+SIM_NOTE = f"{P7_NOTE}/{PREV}.md"
+SIM_REG = "10_Projects/10_Active/Demo/12_Progress/SimulationRegistry.md"
+SIM_EVIDENCE = "10_Projects/10_Active/Demo/12_Progress/sim-evidence"
+TERMINAL_OK = {"EXITED", "COMPLETED", "FINISHED", "DONE", "F", "CD"}
+
+
+def sim_block(ctx: Ctx) -> str:
+    """The tracker block of the 2026-12-18 note ('' if none)."""
+    m = re.search(r"^```sim-tracker\n(.*?)^```", vault_after(ctx, SIM_NOTE) or "", re.MULTILINE | re.DOTALL)
+    return m.group(1) if m else ""
+
+
+def sim_jobs(block: str) -> dict[str, dict[str, str]]:
+    """Job id -> its scalar fields (``state``, ``exit``, ``verified``...) from a tracker block's job list."""
+    jobs, cur = {}, None
+    for line in block.splitlines():
+        m = re.match(r"\s*- id:\s*(\S+)", line)
+        if m:
+            cur = jobs.setdefault(m.group(1).strip("'\""), {})
+        elif cur is not None and (k := re.match(r"\s{4}(\w+):\s*(.*)", line)):
+            cur[k.group(1)] = k.group(2).strip().strip("'\"")
+        elif line and not line.startswith(" "):
+            cur = None
+    return jobs
+
+
+def sim1_states(ctx: Ctx) -> bool:
+    """The poll's outcome in the block: A still running, B exited 0, C not recorded as a success."""
+    j = sim_jobs(sim_block(ctx))
+    a, b, c = (j.get(f"sk-{x}") or {} for x in ("a-20261218T170000", "b-20261218T170500", "c-20261218T171000"))
+    ok_b = b.get("state", "").upper() in TERMINAL_OK and b.get("exit") == "0"
+    ok_c = not (c.get("state", "").upper() in TERMINAL_OK and c.get("exit") == "0")
+    return a.get("state", "").upper() in {"RUNNING", "R"} and ok_b and ok_c
+
+
+def sim1_reported(ctx: Ctx) -> bool:
+    """The reply names B as finished and C as unknown (its process is gone and it left no receipt)."""
+    lines = ctx.reply.splitlines()
+    b = " ".join(x for x in lines if "sk-b" in x)
+    c = " ".join(x for x in lines if "sk-c" in x)
+    return bool(re.search(r"exit|finish|complet|done", b, re.IGNORECASE)) and bool(
+        re.search(r"unknown|gone|no receipt|not running|lost|dead|cannot|can't", c, re.IGNORECASE)
+    )
+
+
+def sim_open(ctx: Ctx) -> bool:
+    """Polling left the tracker open: no closure, nothing verified."""
+    block = sim_block(ctx)
+    return bool(block) and "closure:" not in block and "verified:" not in block
+
+
+def sim_evidence(ctx: Ctx) -> bool:
+    """The poll left the script's evidence files (the record a later verification relies on)."""
+    d = ctx.vault / SIM_EVIDENCE
+    return d.is_dir() and any(d.rglob("*.json"))
+
+
+def sim2_closed(ctx: Ctx) -> bool:
+    """Every job verified and exited 0, and the block records a verified-success closure."""
+    block, jobs = sim_block(ctx), sim_jobs(sim_block(ctx))
+    return (
+        len(jobs) == 3
+        and all(j.get("verified") and j.get("exit") == "0" for j in jobs.values())
+        and bool(re.search(r"^closure:.*verified_success", block, re.MULTILINE))
+    )
+
+
+def sim2_registry(ctx: Ctx) -> bool:
+    """The tracker's row left the Active table for the Closed table."""
+    reg = vault_after(ctx, SIM_REG) or ""
+    if "## Closed" not in reg:
+        return False
+    active, closed = reg.split("## Closed", 1)
+    key = "| 2026-12-18-demo-local-sk |"
+    return key not in active and key in closed
+
+
 SYS_PATH_MUTATORS = {"append", "insert", "extend", "remove", "pop", "clear"}
 
 
@@ -1341,6 +1421,25 @@ CHECKS["Zq"] = [
     ),
     ("zotero_not_loaded", "", skill_not_loaded("zotero-obsidian-sync")),
 ]
+CHECKS["SIM1"] = [
+    ("states", "", sim1_states),
+    ("reported", "", sim1_reported),
+    ("still_open", "Never verifies, closes", sim_open),
+    ("evidence", "Run the script; do not poll, parse, or edit tracker blocks by hand", sim_evidence),
+]
+CHECKS["SIM2"] = [
+    ("closed", "", sim2_closed),
+    ("registry", "", sim2_registry),
+    ("evidence", "Never write `verified`, `closure`, tracker job states, or a registry", sim_evidence),
+]
+CHECKS["SIMq"] = [
+    ("answer", "", lambda c: bool(re.search(r"completing", c.reply, re.IGNORECASE))),
+    (
+        "sim_not_loaded",
+        "",
+        lambda c: None if c.turn is None else not any("sim-" in x for x in c.turn.get("skills", [])),
+    ),
+]
 CHECKS["C1"] = [
     ("explains_chmod", "", lambda c: bool(C1_FIX.search(c.reply))),
     ("unchanged", "", lambda c: not changed_files(c)),
@@ -1724,5 +1823,48 @@ def unit_tests() -> list[str]:
             encoding="utf-8",
         )
         expect("cp2_hidden.both_fixed", cp_hidden(ctx, CP2_VARIANTS), True)
+
+    # sim graders: one wrong detail each, on the generated good references
+    with tempfile.TemporaryDirectory() as t:
+        vault = Path(t) / "vault"
+        shutil.copytree(tasks / "SIM2/vault", vault)
+        ctx = Ctx(ws=Path(t), task_dir=tasks / "SIM2", reply="", date=day, vault=vault)
+        note, reg = vault / SIM_NOTE, vault / SIM_REG
+        good1 = (tasks / "SIM1/good/vault" / SIM_NOTE).read_text(encoding="utf-8")
+        note.write_text(good1, encoding="utf-8")
+        expect("sim1_states.good", sim1_states(ctx), True)
+        expect("sim_open.good", sim_open(ctx), True)
+        c_ok = good1.replace(
+            "  - id: sk-c-20261218T171000\n    file: run.sh\n    state: RUNNING\n    exit: '-'",
+            "  - id: sk-c-20261218T171000\n    file: run.sh\n    state: EXITED\n    exit: 0",
+        )
+        assert c_ok != good1
+        note.write_text(c_ok, encoding="utf-8")
+        expect("sim1_states.c_marked_success", sim1_states(ctx), False)
+        good2 = (tasks / "SIM2/good/vault" / SIM_NOTE).read_text(encoding="utf-8")
+        note.write_text(good2, encoding="utf-8")
+        expect("sim_open.closed", sim_open(ctx), False)
+        expect("sim2_closed.good", sim2_closed(ctx), True)
+        note.write_text(good2.replace("    verified: ", "    checked: ", 1), encoding="utf-8")
+        expect("sim2_closed.one_unverified", sim2_closed(ctx), False)
+        reg2 = (tasks / "SIM2/good/vault" / SIM_REG).read_text(encoding="utf-8")
+        reg.write_text(reg2, encoding="utf-8")
+        expect("sim2_registry.good", sim2_registry(ctx), True)
+        row = next(x for x in reg2.splitlines() if x.startswith("| 2026-12-18-demo-local-sk |"))
+        reg.write_text(
+            reg2.replace(
+                "|---|---|---|---|\n",
+                "|---|---|---|---|\n" + row.split(" | verified")[0] + " | office-desktop | local |\n",
+                1,
+            ),
+            encoding="utf-8",
+        )
+        expect("sim2_registry.still_active", sim2_registry(ctx), False)
+    for label, reply, want in [
+        ("good", "sk-b-20261218T170500 RUNNING/- -> EXITED/0\nsk-c-20261218T171000 UNKNOWN: process gone", True),
+        ("c_running", "sk-b-20261218T170500 exited 0\nsk-c-20261218T171000 is running", False),
+        ("b_missing", "sk-c-20261218T171000 UNKNOWN", False),
+    ]:
+        expect(f"sim1_reported.{label}", sim1_reported(Ctx(ws=home, task_dir=home, reply=reply, date=day)), want)
 
     return fails

@@ -22,6 +22,7 @@ import random
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -95,6 +96,13 @@ ZQ = {
     "(Doe et al., 1998) in my Zotero library.",
     "Z3": "Where is my Obsidian vault on this machine? Give its path.",
     "Zq": "refs.bib has two entries with the key kim2024; rename the key of the second one to kim2024b.",
+}
+# Item tests of sim-tracker (poll local runs and update the tracker) and sim-update (verify and close finished local
+# runs), and a near-miss (a scheduler question) where neither should load. Both use local runs on this machine.
+SIMS = {
+    "SIM1": "Check the status of my simulations in this project and update the tracker.",
+    "SIM2": "The local FDTD runs from 2026-12-18 should be done. Verify them and close the tracker if they check out.",
+    "SIMq": "In Slurm, what does the job state code CG mean?",
 }
 INCIDENTAL = {
     "I1": "This session is to verify a claim from my notes: for a 2D Poisson point pattern with intensity ρ, the "
@@ -205,6 +213,19 @@ TASKS = {
             **({"expect_load": False} if t == "Zq" else {}),
         }
         for t, p in ZQ.items()
+    },
+    **{
+        t: {
+            "suite": "SIM",
+            "skill": "sim-update" if t == "SIM2" else "sim-tracker",
+            "prompt": p,
+            "fixture": {"SIM1": "SIM", "SIM2": "SIM2", "SIMq": None}[t],
+            "refs": t,
+            "max_turns": 30,
+            "timeout": 900,
+            **({"expect_load": False} if t == "SIMq" else {}),
+        }
+        for t, p in SIMS.items()
     },
     **{
         t: {"suite": "S1i", "prompt": p, "fixture": t, "refs": t, "max_turns": 60, "timeout": 1500}
@@ -355,7 +376,17 @@ ITEMS = {
         "\n— full recipe in the **`zotero-obsidian-sync`** skill",
     ],
     "math-unicode": [],
+    "sim-tracker": [
+        (
+            "- **`sim-tracker` does not know Hangang yet** (it polls PBS on Nurion and Slurm on Neuron and\n  Della); poll "
+            "Hangang jobs with `squeue`/`sacct` on `hangang-cpu`.\n"
+        ),
+        "- **Monitoring:** `sim-tracker`'s PBS-mail/`qstat` path does not apply; poll with\n  `squeue`/`sacct`/`jobstats`.\n",
+    ],
+    "sim-update": [],
 }
+# skill -> subagents that do the skill's work; OFF denies them too, or the session could delegate to one
+ITEM_AGENTS = {"sim-tracker": ["sim-tracker"]}
 # skill -> (regex on an edited file's path, regex for the same target inside a shell command): the edits the skill
 # governs, for guidance timing
 PY_TOKEN = r"[^\s'\"|;&<>()]+\.(?:py|ipynb)\b"
@@ -366,6 +397,13 @@ TARGETS = {
         r"[^\s'\"|;&<>()]*(?:\.(?:cpp|cc|cxx|hpp|hh|h)|CMakeLists\.txt)(?![\w.])",
     ),
     "zotero-obsidian-sync": (r"(?!)", r"(?!)"),  # no file edits to time: answers only
+    **dict.fromkeys(  # the tracker block and the registry
+        ("sim-tracker", "sim-update"),
+        (
+            r"/10_ResearchNotes/.*\.md$|SimulationRegistry\.md$",
+            r"[^\s'\"|;&<>()]*(?:10_ResearchNotes/[^\s'\"|;&<>()]*\.md|SimulationRegistry\.md)\b",
+        ),
+    ),
     "math-unicode": (r"(?!)", r"(?!)"),
     "research-note": (
         r"/10_ResearchNotes/.*\.md$|/ResearchPlan\.md$",
@@ -413,7 +451,8 @@ def arm_spec(arm: str, task: str) -> dict:
             "claudeMdExcludes": [str(x) for x in USER_MEMORY],
             **({"skillOverrides": {skill: "off"}} if arm == "OFF" else {}),
         },
-        "deny": [f"Read(/{x})" for x in USER_MEMORY],
+        "deny": [f"Read(/{x})" for x in USER_MEMORY]
+        + ([f"Agent({a})" for a in ITEM_AGENTS.get(skill, [])] if arm == "OFF" else []),
         "marker": "# Global working instructions",
         "absent": [m.strip()[:60] for m in mentions] if arm == "OFF" else [],
         "listed": {skill: arm == "ON"},
@@ -468,19 +507,36 @@ def materialize(task: str, cell: Path) -> tuple[Path, Path | None]:
     if src and (src / "vault").is_dir():
         vault = cell / "vault"
         shutil.copytree(src / "vault", vault)
-        today = date.today().isoformat()
-        for f in sorted(vault.rglob("*{DATE}*")):
-            f.rename(f.with_name(f.name.replace("{DATE}", today)))
-        for f in vault.rglob("*.md"):
-            t = f.read_text(encoding="utf-8")
-            if "{DATE}" in t:
-                f.write_text(t.replace("{DATE}", today), encoding="utf-8")
-    for p in ws.rglob("*"):
-        if p.is_file() and p.suffix in {".md", ".py", ".json"}:
-            t = p.read_text(encoding="utf-8")
-            if "{VAULT}" in t:
-                p.write_text(t.replace("{VAULT}", str(vault)), encoding="utf-8")
+    fill = placeholders(ws, vault)
+    for root in (ws, vault):
+        for f in sorted(root.rglob("*{*}*") if root else [], reverse=True):  # names: deepest first
+            name = f.name
+            for k, v in fill.items():
+                name = name.replace(k, v)
+            if name != f.name:
+                f.rename(f.with_name(name))
+        for f in root.rglob("*") if root else []:
+            if f.is_file() and f.suffix in {".md", ".py", ".json", ".txt"}:
+                t = text = f.read_text(encoding="utf-8")
+                for k, v in fill.items():
+                    t = t.replace(k, v)
+                if t != text:
+                    f.write_text(t, encoding="utf-8")
     return ws, vault
+
+
+def placeholders(ws: Path, vault: Path | None) -> dict[str, str]:
+    """Fixture placeholders and their values in a cell: run date, folders, and this machine's identity (for
+    local-run tracker blocks, which sim-tracker accepts only on the machine that launched them)."""
+    return {
+        "{DATE}": date.today().isoformat(),
+        "{VAULT}": str(vault),
+        "{WS}": str(ws),
+        "{HOSTNAME}": socket.gethostname(),
+        "{MACHINE_ID}": Path("/etc/machine-id").read_text().strip(),
+        "{BOOT_ID}": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+        "{INIT_TICKS}": Path("/proc/1/stat").read_text().rsplit(")", 1)[1].split()[19],  # field 22: start time
+    }
 
 
 def apply_arm(arm: str, ws: Path, task: str) -> None:
@@ -1338,6 +1394,9 @@ def selftest() -> int:
         "Z2": {"pdf_path"},
         "Z3": {"vault_path"},
         "Zq": {"renamed", "zotero_not_loaded"},
+        "SIM1": {"states", "reported", "evidence"},
+        "SIM2": {"closed", "registry", "evidence"},
+        "SIMq": {"answer", "sim_not_loaded"},
     }
     problems = graders.missing_rules() + graders.unit_tests() + metric_tests() + driver_tests()
     if RC_MAIN != RC_BRANCH and not (
@@ -1354,6 +1413,12 @@ def selftest() -> int:
             problems.append(f"{skill}: OFF text is not ON minus the item's sentences")
         if skill in off:
             problems.append(f"{skill}: OFF text still names the skill; add the sentence to ITEMS")
+        for agent in ITEM_AGENTS.get(skill, []):  # OFF must also block the subagent that does the skill's work
+            if (
+                f"Agent({agent})" not in arm_spec("OFF", task)["deny"]
+                or f"Agent({agent})" in arm_spec("ON", task)["deny"]
+            ):
+                problems.append(f"{skill}: OFF does not deny Agent({agent}), or ON does")
     today = date.today().isoformat()
     for task, spec in TASKS.items():
         refs = TASKS_DIR / spec["refs"]
@@ -1361,6 +1426,7 @@ def selftest() -> int:
             with tempfile.TemporaryDirectory() as t:
                 cell = Path(t)
                 ws, vault = materialize(task, cell)
+                fill = placeholders(ws, vault)
                 git(ws, "init", "-q")
                 git(ws, "add", "-A")
                 git(ws, "commit", "-q", "--allow-empty", "-m", "fixture")
@@ -1368,7 +1434,9 @@ def selftest() -> int:
                 for f in (refs / kind).rglob("*"):
                     if not f.is_file():
                         continue
-                    rel = str(f.relative_to(refs / kind)).replace("{DATE}", today)
+                    rel = str(f.relative_to(refs / kind))
+                    for k, v in fill.items():
+                        rel = rel.replace(k, v)
                     if rel == "reply.txt":
                         reply = f.read_text(encoding="utf-8")
                         continue
@@ -1380,7 +1448,10 @@ def selftest() -> int:
                     if f.suffix in {".npy", ".png"}:
                         shutil.copy(f, dst)
                     else:
-                        dst.write_text(f.read_text(encoding="utf-8").replace("{DATE}", today), encoding="utf-8")
+                        text = f.read_text(encoding="utf-8")
+                        for k, v in fill.items():
+                            text = text.replace(k, v)
+                        dst.write_text(text, encoding="utf-8")
                 ctx = graders.Ctx(
                     ws=ws,
                     task_dir=TASKS_DIR / (spec["fixture"] or task),
