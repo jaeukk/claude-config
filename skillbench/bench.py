@@ -728,10 +728,10 @@ def usage_state(cell: Path) -> dict:
         except json.JSONDecodeError:
             continue
         utils = [w.get("utilization") or 0 for w in (info.get("unifiedWindows") or {}).values()]
-        scopes = []
-        for group in (info.get("usageScopes") or {}).values():  # "claimed" is one record, "others" maps ids to records
-            if isinstance(group, dict):
-                scopes += [group] if "utilization" in group else [s for s in group.values() if isinstance(s, dict)]
+        # "claimed" is the model-specific scope this request was charged to (Fable's weekly scope for a Fable
+        # cell); "others" lists scopes it was not charged to, which do not limit this model, so they are ignored.
+        claimed = (info.get("usageScopes") or {}).get("claimed")
+        scopes = [claimed] if isinstance(claimed, dict) and "utilization" in claimed else []
         utils += [s.get("utilization") or 0 for s in scopes]
         state["status"] = info.get("status")
         state["max_util"] = max([state["max_util"], *utils])
@@ -1234,6 +1234,17 @@ def metric_tests() -> list[str]:
             wrong = {k: got[k] for k in want if got[k] != want[k]}
             if wrong:
                 fails.append(f"metrics {label}: got {wrong}, want {want}")
+    with tempfile.TemporaryDirectory() as t:  # the usage guard: only the scope a request was charged to counts
+        cell, fable = Path(t), {"utilization": 0.93, "at_limit": False}
+        for label, scopes, want in [
+            ("other_model_scope", {"others": {"x": fable}}, False),
+            ("claimed_scope", {"claimed": fable}, True),
+            ("claimed_at_limit", {"claimed": {"utilization": 0.5, "at_limit": True}}, True),
+        ]:
+            info = {"status": "allowed", "unifiedWindows": {"five_hour": {"utilization": 0.1}}, "usageScopes": scopes}
+            (cell / "out.jsonl").write_text(json.dumps({"type": "rate_limit_event", "rate_limit_info": info}))
+            if usage_state(cell)["stop"] != want:
+                fails.append(f"usage_state {label}: want stop={want}")
     cpp = bash_write_re(TARGETS["cpp-guidelines"][1])
     for cmd, want in [
         ("cat > CMakeLists.txt <<'EOF'", True),
