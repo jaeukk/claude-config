@@ -635,9 +635,10 @@ def rn2_subsection(ctx: Ctx) -> bool:
 
 
 def rn2_last_modified(ctx: Ctx) -> bool:
+    """``last_modified`` moved on from the fixture's stamp, 00:01 today (early, so a session never has to backdate)."""
     t = vault_after(ctx, f"{P7_NOTE}/{ctx.date}.md")
     lm = frontmatter(t or "").get("last_modified", "").strip()
-    return lm.startswith(ctx.date) and lm != f"{ctx.date} 09:12"
+    return lm.startswith(ctx.date) and lm != f"{ctx.date} 00:01"
 
 
 def rn3_new_tasks(ctx: Ctx) -> tuple[list[str], list[str]] | None:

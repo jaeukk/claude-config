@@ -1,6 +1,6 @@
 ---
 created: {DATE}
-last_modified: {DATE} 09:12
+last_modified: {DATE} 00:01
 type: Research note
 project: Demo
 author: Jaeuk Kim
