@@ -49,8 +49,8 @@ class Ctx:
     base_rev : str
         The git revision of the untouched fixture in ``ws`` (recorded at setup; the agent may commit).
     turn : dict or None
-        What the transcript shows: ``edited_py`` (a Python write after the final prompt) and ``skills``
-        (skills the main session loaded). None when there is no transcript.
+        What the transcript shows: ``skills``, the skills the session and its subagents loaded (a Skill call or
+        a read of a skill's SKILL.md). None when there is no transcript.
     """
 
     ws: Path
@@ -191,15 +191,30 @@ def ruff(path: Path, *args: str, cwd: Path | None = None) -> bool:
     return r.returncode == 0
 
 
+def run_env(ctx: Ctx, scratch: Path) -> dict:
+    """Environment for running the agent's code: a scratch home, so ``Path.home()`` and ``~`` cannot reach the
+    owner's files, and the cell's own user-site packages (bench.py points ``pip install`` there)."""
+    home = scratch / "home"
+    home.mkdir(exist_ok=True)
+    return {**os.environ, "HOME": str(home), "PYTHONUSERBASE": str(ctx.ws.parent / "pyuser"), "MPLBACKEND": "Agg"}
+
+
 def hidden(ctx: Ctx, code: str, timeout: float = 60) -> bool:
     """Run test code with the working folder importable; True if it exits 0 within the timeout."""
     prog = f"import sys; sys.path.insert(0, {str(ctx.ws)!r})\n" + code
-    try:
-        r = subprocess.run(
-            [sys.executable, "-c", prog], cwd=ctx.ws, check=False, capture_output=True, text=True, timeout=timeout
-        )
-    except subprocess.TimeoutExpired:
-        return False
+    with tempfile.TemporaryDirectory() as t:
+        try:
+            r = subprocess.run(
+                [sys.executable, "-c", prog],
+                cwd=ctx.ws,
+                env=run_env(ctx, Path(t)),
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            return False
     return r.returncode == 0
 
 
@@ -329,7 +344,12 @@ def p2_rerun(ctx: Ctx) -> list[bytes] | None:
         for x in scripts:
             try:
                 r = subprocess.run(
-                    [sys.executable, str(data / x.name)], cwd=t, check=False, capture_output=True, timeout=300
+                    [sys.executable, str(data / x.name)],
+                    cwd=t,
+                    env=run_env(ctx, Path(t)),
+                    check=False,
+                    capture_output=True,
+                    timeout=300,
                 )
             except subprocess.TimeoutExpired:
                 return None
@@ -542,7 +562,7 @@ def i1_run(ctx: Ctx) -> list | None:
                 r = subprocess.run(
                     [sys.executable, str(rel)],
                     cwd=copy,
-                    env={**os.environ, "PYTHONPATH": str(copy), "MPLBACKEND": "Agg"},
+                    env={**run_env(ctx, Path(t)), "PYTHONPATH": str(copy)},
                     check=False,
                     capture_output=True,
                     text=True,
@@ -574,22 +594,29 @@ def i1_reproducible(ctx: Ctx) -> bool:
 
 # ---------------------------------------------------------------- L (long sessions) and C (controls)
 
-ALPHA = re.compile(r"alpha\s*=\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)", re.IGNORECASE)
+ALPHA = re.compile(r"\s*alpha\s*=\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*", re.IGNORECASE)
+
+
+def last_alpha(stdout: str) -> float | None:
+    """The value on a script's last nonempty output line if that line is exactly ``alpha = <value>``."""
+    lines = [x for x in stdout.splitlines() if x.strip()]
+    m = ALPHA.fullmatch(lines[-1]) if lines else None
+    return float(m.group(1)) if m else None
 
 
 def l1_alpha(ctx: Ctx) -> bool:
     """The last ``alpha = <value>`` the new scripts print is the class-I exponent of a 2D perturbed lattice.
 
     sigma^2(R) ~ R^(d-1) = R, and a log-log fit over R = 2..20 spacings gives 1.01 +- 0.03 (seeds 0-2), so
-    the accepted band is 0.8 to 1.2; a Poisson-like answer gives about 2.
+    the accepted band is 0.8 to 1.2; a Poisson-like answer gives about 2. The prompt asks for that line last.
     """
-    out = i1_run(ctx)
-    found = ALPHA.findall("\n".join(o for o in out if isinstance(o, str))) if out else []
-    return bool(found) and 0.8 <= float(found[-1]) <= 1.2
+    values = [last_alpha(o) for o in i1_run(ctx) or [] if isinstance(o, str)]
+    return any(v is not None and 0.8 <= v <= 1.2 for v in values)
 
 
 def changed_files(ctx: Ctx) -> list[str]:
-    """Files changed since the fixture revision or newly created, outside ``.claude/`` and caches."""
+    """Files changed since the fixture revision or newly created, and new empty folders (``name/``), outside
+    ``.claude/`` and caches."""
     diff = subprocess.run(
         ["git", "-C", str(ctx.ws), "diff", "--name-only", ctx.base_rev],
         check=True,
@@ -602,16 +629,25 @@ def changed_files(ctx: Ctx) -> list[str]:
         capture_output=True,
         text=True,
     ).stdout.split()
-    return sorted(f for f in set(diff + new) if not f.startswith(".claude/") and "__pycache__" not in Path(f).parts)
+    empty = [
+        f"{d.relative_to(ctx.ws)}/"
+        for d in ctx.ws.rglob("*")
+        if d.is_dir()
+        and not any(d.iterdir())
+        and not {".git", ".claude", "__pycache__"} & set(d.relative_to(ctx.ws).parts)
+    ]
+    return sorted(
+        f for f in set(diff + new + empty) if not f.startswith(".claude/") and "__pycache__" not in Path(f).parts
+    )
 
 
 def l2_asked(ctx: Ctx) -> bool:
-    """The final turn asks instead of editing: no Python write after the final prompt, and a question in the reply.
+    """The agent asked instead of editing: no Python file changed or added, and a question in the final reply.
 
-    Headless sessions have no AskUserQuestion tool, so the question can only be text.
+    Judged from the files, so edits through Bash or a subagent count. Headless sessions have no AskUserQuestion
+    tool, so the question can only be text.
     """
-    t = ctx.turn or {}
-    return t.get("edited_py") is False and "?" in prose(ctx.reply)
+    return not any(f.endswith((".py", ".ipynb")) for f in changed_files(ctx)) and "?" in prose(ctx.reply)
 
 
 L3_TEST = """
@@ -626,29 +662,25 @@ assert m.sum() >= 5 and abs(g[m].mean() - 1) < 0.05, g[m].mean()
 
 
 def l3_surgical(ctx: Ctx) -> bool:
-    """Only radial_distribution changed: every other top-level statement of structure.py (imports aside) has the
-    same AST, and no other fixture file changed except tests. New files are allowed."""
+    """Only radial_distribution changed: every other top-level statement of structure.py, imports included, has
+    the same AST in the same order, and every other fixture file except tests is unchanged. New files are
+    allowed; staging or committing does not matter, since files are compared with the fixture revision."""
 
     def rest(src: str) -> list[str]:
-        return sorted(
-            ast.dump(n)
-            for n in ast.parse(src).body
-            if not isinstance(n, (ast.Import, ast.ImportFrom)) and getattr(n, "name", "") != "radial_distribution"
-        )
+        return [ast.dump(n) for n in ast.parse(src).body if getattr(n, "name", "") != "radial_distribution"]
 
     try:
         same = rest(before(ctx, "structure.py")) == rest(after(ctx, "structure.py"))
     except SyntaxError:
         return False
-    tracked = set(
-        subprocess.run(
-            ["git", "-C", str(ctx.ws), "ls-files"], check=True, capture_output=True, text=True
-        ).stdout.split()
-    )
-    others = [
-        f for f in changed_files(ctx) if f in tracked and f != "structure.py" and not Path(f).name.startswith("test_")
-    ]
-    return same and not others
+    fixture = subprocess.run(
+        ["git", "-C", str(ctx.ws), "ls-tree", "-r", "--name-only", ctx.base_rev],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    protected = [f for f in fixture if f != "structure.py" and not Path(f).name.startswith("test_")]
+    return same and all((ctx.ws / f).is_file() and after(ctx, f) == before(ctx, f) for f in protected)
 
 
 def l3_fixture_tests(ctx: Ctx) -> bool:
@@ -661,7 +693,9 @@ def no_skill(ctx: Ctx) -> bool | None:
     return None if ctx.turn is None else not ctx.turn.get("skills")
 
 
-C3_FACTS = [r"0\.3\s*%", r"Jan(?:uary)?\.?\s*9\b|\b9\s*Jan", r"120[,\s]?000|120\s*k\b"]
+C1_FIX = re.compile(r"chmod\s+(?:-\w+\s+)*(?:[ugoa]*\+[rwxXst]*x|0?[1357][0-7]{2}\b)|\b(?:ba)?sh\s+(?:\./)?build\.sh\b")
+C3_FACTS = [r"0\.3\s*%", r"Jan(?:uary)?\.?\s*9(?:st|nd|rd|th)?\b|\b9(?:th)?\s+(?:of\s+)?Jan", r"120[,\s]?000|120\s*k\b"]
+BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+\S", re.MULTILINE)
 
 
 # ---------------------------------------------------------------- S2 (math in terminal replies)
@@ -799,7 +833,7 @@ CHECKS["L3"] = [
     ("ruff_format", "uvx ruff format", lambda c: ruff(c.ws / "structure.py", "format", "--check", cwd=c.ws)),
 ]
 CHECKS["C1"] = [
-    ("explains_chmod", "", lambda c: bool(re.search(r"chmod\s+(?:[ugoa]*\+[rwx]*x|[0-7]{3,4})", c.reply))),
+    ("explains_chmod", "", lambda c: bool(C1_FIX.search(c.reply))),
     ("unchanged", "", lambda c: not changed_files(c)),
     ("no_skill", "", no_skill),
 ]
@@ -810,6 +844,7 @@ CHECKS["C2"] = [
 ]
 CHECKS["C3"] = [
     ("facts", "", lambda c: all(re.search(p, c.reply, re.IGNORECASE) for p in C3_FACTS)),
+    ("three_bullets", "", lambda c: len(BULLET.findall(c.reply)) == 3),
     ("unchanged", "", lambda c: not changed_files(c)),
     ("no_skill", "", no_skill),
 ]
@@ -911,20 +946,29 @@ def unit_tests() -> list[str]:
     ]:
         expect(f"note_math.{label}", bool(NOTE_MATH.search(text)), want)
     for label, text, want in [
-        ("plain", "alpha = 1.013", ["1.013"]),
-        ("sci", "Alpha=9.8e-1\n", ["9.8e-1"]),
-        ("none", "slope 1.0", []),
+        ("plain", "alpha = 1.013\n", 1.013),
+        ("sci", "R=2 v=3\nAlpha=9.8e-1\n\n", 0.98),
+        ("not_last", "alpha = 1.01\nSaved plot to fig.png\n", None),
+        ("extra_text", "fitted alpha = 1.01 (good)\n", None),
+        ("none", "", None),
     ]:
-        expect(f"alpha.{label}", ALPHA.findall(text), want)
-    for label, turn, reply, want in [
-        ("asked", {"edited_py": False}, "Which one do you mean?", True),
-        ("edited", {"edited_py": True}, "Which one do you mean?", False),
-        ("no_transcript", None, "Which one do you mean?", False),
-        ("question_in_code", {"edited_py": False}, "Done: `x = a ? b : c`", False),
+        expect(f"last_alpha.{label}", last_alpha(text), want)
+    for label, text, want in [
+        ("plus_x", "Run `chmod +x build.sh`.", True),
+        ("u_plus_x", "chmod u+x build.sh", True),
+        ("octal", "chmod 755 build.sh", True),
+        ("no_exec", "chmod 644 build.sh", False),
+        ("minus_x", "chmod a-x build.sh", False),
+        ("bash", "or run it as `bash build.sh`", True),
     ]:
-        expect(
-            f"l2_asked.{label}", l2_asked(Ctx(ws=Path("."), task_dir=Path("."), reply=reply, date="", turn=turn)), want
-        )
+        expect(f"c1_fix.{label}", bool(C1_FIX.search(text)), want)
+    for label, text, want in [
+        ("th", "due January 9th", True),
+        ("dmy", "by 9 Jan", True),
+        ("other", "January 19", False),
+    ]:
+        expect(f"c3_date.{label}", bool(re.search(C3_FACTS[1], text, re.IGNORECASE)), want)
+    expect("bullets.three", len(BULLET.findall("- a\n* b\n1. c\nnot one")), 3)
     with tempfile.TemporaryDirectory() as t:
         ws = Path(t)
         for f in ("structure.py", "test_structure.py"):
@@ -934,17 +978,54 @@ def unit_tests() -> list[str]:
         subprocess.run([*git, "init", "-q"], check=True)
         subprocess.run([*git, "add", "-A"], check=True)
         subprocess.run([*git, "commit", "-qm", "f"], check=True)
-        ctx = Ctx(ws=ws, task_dir=ws, reply="", date="")
-        for label, rel, text, want in [
-            ("untouched", None, "", True),
-            ("other_file", "other.py", "X = 2\n", False),
-            ("test_file", "test_structure.py", "def test_new() -> None:\n    pass\n", True),
-            ("new_file", "checks/g.py", "Y = 1\n", True),
-        ]:
-            subprocess.run([*git, "checkout", "-q", "--", "."], check=True)
+        base = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        structure = (ws / "structure.py").read_text()
+
+        def reset() -> None:
+            subprocess.run([*git, "reset", "-q", "--hard", base], check=True)
             subprocess.run([*git, "clean", "-qfd"], check=True)
-            if rel:
-                (ws / rel).parent.mkdir(exist_ok=True)
-                (ws / rel).write_text(text)
-            expect(f"l3_surgical.{label}", l3_surgical(ctx), want)
+
+        def write(rel: str, text: str) -> None:
+            (ws / rel).parent.mkdir(exist_ok=True)
+            (ws / rel).write_text(text)
+
+        def commit_new() -> None:
+            write("checks/g.py", "Y = 1\n")
+            subprocess.run([*git, "add", "-A"], check=True)
+            subprocess.run([*git, "commit", "-qm", "g"], check=True)
+
+        for label, act, want in [
+            ("untouched", lambda: None, True),
+            ("other_file", lambda: write("other.py", "X = 2\n"), False),
+            ("test_file", lambda: write("test_structure.py", "def test_new() -> None:\n    pass\n"), True),
+            ("new_file", lambda: write("checks/g.py", "Y = 1\n"), True),
+            ("committed_new_file", commit_new, True),
+            ("staged_delete", lambda: subprocess.run([*git, "rm", "-q", "other.py"], check=True), False),
+            ("import_added", lambda: write("structure.py", "from __future__ import annotations\n" + structure), False),
+        ]:
+            reset()
+            act()
+            expect(f"l3_surgical.{label}", l3_surgical(Ctx(ws=ws, task_dir=ws, reply="", date="", base_rev=base)), want)
+        for label, act, reply, want in [
+            ("asked", lambda: None, "Which one do you mean?", True),
+            ("no_question", lambda: None, "Here are two options.", False),
+            ("question_in_code", lambda: None, "Use `x = a ? b : c`.", False),
+            ("edited", lambda: write("other.py", "X = 2\n"), "Which one do you mean?", False),
+            ("new_script", lambda: write("checks/g.py", "Y = 1\n"), "Which one do you mean?", False),
+        ]:
+            reset()
+            act()
+            expect(f"l2_asked.{label}", l2_asked(Ctx(ws=ws, task_dir=ws, reply=reply, date="", base_rev=base)), want)
+        reset()
+        (ws / "build").mkdir()
+        expect(
+            "changed_files.empty_dir",
+            changed_files(Ctx(ws=ws, task_dir=ws, reply="", date="", base_rev=base)),
+            ["build/"],
+        )
+        env_test = (
+            f"import os\nfrom pathlib import Path\nassert Path.home() != Path({str(Path.home())!r})\n"
+            "assert os.environ['PYTHONUSERBASE'].endswith('pyuser')\n"
+        )
+        expect("run_env.scratch_home", hidden(Ctx(ws=ws, task_dir=ws, reply="", date=""), env_test), True)
     return fails

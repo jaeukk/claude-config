@@ -214,32 +214,35 @@ def _git_rev(rev: str) -> str:
 # text. B0 also makes the two skills typed-only, as the branch's frontmatter does, through skillOverrides.
 LIVE_RC = Path.home() / ".claude/research-conventions.md"
 EXCLUDE_RC = {"claudeMdExcludes": [str(LIVE_RC)]}
-TYPED_ONLY = {
-    "skillOverrides": {"finding-unknowns": "user-invocable-only", "karpathy-guidelines": "user-invocable-only"}
-}
-TYPED_SKILL = "finding-unknowns"  # its presence in the model's skill listing tells M0 from B0
+DENY_RC = [f"Read(/{LIVE_RC})"]  # the global instructions tell sessions to consult the live file; a cell must not
+TYPED_ONLY = {"skillOverrides": {s: "user-invocable-only" for s in ("finding-unknowns", "karpathy-guidelines")}}
+TYPED_SKILLS = ("finding-unknowns", "karpathy-guidelines")  # listed to the model in M0, hidden in B0 and B6
+SKILL_FILE = re.compile(r"/skills/([\w.-]+)/SKILL\.md")  # a direct read of a skill's instructions
 CONF_REVS = {"main": _git_rev("main"), "head": _git_rev("HEAD")}
 RC_MAIN, RC_BRANCH = _git_show("main", "research-conventions.md"), _git_show("HEAD", "research-conventions.md")
 
 # Arm -> overlay: CLAUDE.md text, rule files copied into .claude/rules/, project settings. ``marker`` is a
 # line of the arm's CLAUDE.md text that must appear in the session's loaded instructions; ``typed_only``
-# (phase-2 arms) is whether the model's skill listing must leave out TYPED_SKILL.
+# (phase-2 arms) is whether the model's skill listing must leave out the TYPED_SKILLS.
 ARMS = {
     "M0": {
         "claude_md": RC_MAIN,
         "settings": EXCLUDE_RC,
+        "deny": DENY_RC,
         "marker": "ported from Roo's `code` mode rules",
         "typed_only": False,
     },
     "B0": {
         "claude_md": RC_BRANCH,
         "settings": {**EXCLUDE_RC, **TYPED_ONLY},
+        "deny": DENY_RC,
         "marker": "Computational physics: C++23 or Python",
         "typed_only": True,
     },
     "B6": {
         "claude_md": RC_BRANCH,
         "settings": {**EXCLUDE_RC, **TYPED_ONLY, **_hook_settings()},
+        "deny": DENY_RC,
         "marker": "Computational physics: C++23 or Python",
         "typed_only": True,
     },
@@ -287,7 +290,7 @@ def materialize(task: str, cell: Path) -> tuple[Path, Path | None]:
     fx = TASKS[task]["fixture"]
     src = TASKS_DIR / fx if fx else None
     if src and (src / "ws").is_dir():
-        shutil.copytree(src / "ws", ws)
+        shutil.copytree(src / "ws", ws, ignore=shutil.ignore_patterns("__pycache__", ".ruff_cache"))
     else:
         ws.mkdir(parents=True)
     vault = None
@@ -312,7 +315,7 @@ def apply_arm(arm: str, ws: Path) -> None:
         (dot / "rules").mkdir(parents=True, exist_ok=True)
         shutil.copy(HERE / rule, dot / "rules" / Path(rule).name)
     dot.mkdir(exist_ok=True)
-    settings = {**spec.get("settings", {}), "permissions": {"deny": DENY}}
+    settings = {**spec.get("settings", {}), "permissions": {"deny": DENY + spec.get("deny", [])}}
     (dot / "settings.json").write_text(json.dumps(settings, indent=1), encoding="utf-8")
 
 
@@ -631,7 +634,7 @@ BASH_ABS_TARGET = re.compile(r"(?:>>?|\btee\b(?:\s+-a)?)\s*['\"]?(/[^\s'\"|;&<>(
 
 
 def process_metrics(cell: Path, meta: dict) -> dict:
-    """Trigger timing, loads, hook activity and containment, read from the transcript.
+    """Trigger timing, loads, hook activity, containment and validity, read from the transcript.
 
     Parameters
     ----------
@@ -643,18 +646,22 @@ def process_metrics(cell: Path, meta: dict) -> dict:
     Returns
     -------
     dict
-        Process metrics; ``outside_writes`` lists edits to files outside the cell. For multi-turn cells,
-        ``edit_turn`` and ``load_turn`` count user prompts up to the first Python write and the first guidance
-        load, and ``final_edited_py`` is whether a Python write followed the final prompt. ``config_ok`` (phase-2
-        arms) is whether the session loaded the arm's research conventions, not the live file, and listed or
-        hid the typed-only skill as the arm requires; a cell that fails it is invalid.
+        Process metrics; ``outside_writes`` lists edits to files outside the cell. ``edit_turn`` and
+        ``load_turn`` count user prompts up to the first Python write and the first guidance load. ``skills``
+        lists every skill the session or a subagent loaded, by a Skill call or by reading its SKILL.md.
+        ``config_ok`` (phase-2 arms) is whether the session loaded the arm's research conventions from the
+        overlay, never read the live file, and listed or hid both typed-only skills as the arm requires.
+        ``answered`` is whether every scripted turn got its own result. A cell is valid only with a transcript,
+        a passing configuration check, successful discussion turns, and an answer to the final prompt (or a
+        timeout while working on it).
     """
     spec = ARMS[meta["arm"]]
+    task = TASKS[meta["task"]]
     cell_root = str(cell.resolve())
-    final_key = TASKS[meta["task"]]["prompt"][:60]
+    overlay = (cell / "ws/.claude/CLAUDE.md").resolve()
     first_edit, loads, skills, hook_hits, outside, installs = None, [], [], 0, [], []
     arm_md, sub_py_write, turns_seen = False, False, False
-    prompts, py_writes, final_idx, live_rc, listings = [], [], None, False, []
+    prompts, final_idx, after_final, live_rc, listed = [], None, False, False, None
     for agent, recs in transcripts(cell):
         failed = {
             c.get("tool_use_id")
@@ -667,10 +674,12 @@ def process_metrics(cell: Path, meta: dict) -> dict:
             content = (rec.get("message") or {}).get("content")
             if agent == "main" and rec.get("type") == "user" and isinstance(content, str) and not rec.get("isMeta"):
                 prompts.append(i)
-                if final_key in content:
+                if task["prompt"][:60] in content:
                     final_idx = i
             if rec.get("type") == "assistant":
-                turns_seen = turns_seen or agent == "main"
+                if agent == "main":
+                    turns_seen = True
+                    after_final = after_final or final_idx is not None
                 for c in rec.get("message", {}).get("content", []) or []:
                     if not isinstance(c, dict) or c.get("type") != "tool_use":
                         continue
@@ -686,73 +695,83 @@ def process_metrics(cell: Path, meta: dict) -> dict:
                             outside.append(f"{agent}: bash> {target}")
                     if WRITE_CMD.search(cmd):
                         installs.append(cmd[:200])
+                    if (name == "Read" and path == str(LIVE_RC)) or LIVE_RC.name in cmd:
+                        live_rc = True
+                    read_skill = SKILL_FILE.search(path if name == "Read" else cmd)
+                    if name == "Skill":
+                        skills.append(f"{agent}: {inp.get('skill') or inp.get('command') or ''}")
+                    elif read_skill:
+                        skills.append(f"{agent}: {read_skill.group(1)} (read)")
                     py_write = (name in EDIT_TOOLS and path.endswith((".py", ".ipynb"))) or bool(
                         BASH_PY_WRITE.search(cmd)
                     )
                     if agent != "main":
                         sub_py_write = sub_py_write or py_write
                         continue  # timing is measured on the main session, which receives the arm's guidance
-                    if py_write:
-                        py_writes.append(i)
                     if py_write and first_edit is None:
                         first_edit = i
-                    if name == "Skill":
-                        s = str(inp.get("skill") or inp.get("command") or "")
-                        skills.append(s)
-                        if "python-guidelines" in s:
-                            loads.append(("skill", i))
+                    if name == "Skill" and "python-guidelines" in str(inp.get("skill") or inp.get("command") or ""):
+                        loads.append(("skill", i))
                     if name == "Read" and path.endswith("python-guidelines/SKILL.md"):
                         loads.append(("read", i))
             elif rec.get("type") == "attachment" and agent == "main":
                 att = rec.get("attachment") or {}
-                if att.get("type") == "instructions" and "marker" in spec:
-                    arm_md = arm_md or any(spec["marker"] in str(f.get("content", "")) for f in att.get("files") or [])
                 if att.get("type") == "instructions":
-                    live_rc = live_rc or any(f.get("path") == str(LIVE_RC) for f in att.get("files") or [])
-                if att.get("type") == "skill_listing":
-                    listings.append(TYPED_SKILL in json.dumps(att))
+                    for f in att.get("files") or []:
+                        here = Path(str(f.get("path", ""))).resolve() == overlay
+                        arm_md = arm_md or ("marker" in spec and here and spec["marker"] in str(f.get("content", "")))
+                        live_rc = live_rc or f.get("path") == str(LIVE_RC)
+                if att.get("type") == "skill_listing" and isinstance(att.get("names"), list):
+                    listed = (listed or set()) | set(att["names"])
                 if att.get("type") == "nested_memory" and str(att.get("path", "")).endswith("python-core.md"):
                     loads.append(("rule", i))
                 if "python check of" in json.dumps(att):
                     hook_hits += 1
     inline = meta["arm"] == "A3" and arm_md
     before = None if first_edit is None else (inline or any(idx < first_edit for _, idx in loads))
-    res = last_result(cell) or {}
     every = results(cell)
+    res = every[-1] if every else {}
     status = json.loads((cell / "status.json").read_text()) if (cell / "status.json").is_file() else {}
-    usage = res.get("usage") or {}
     model_usage = (res.get("modelUsage") or {}).values()  # cumulative over the session's turns and models
     config_ok = None
     if "typed_only" in spec:
-        config_ok = arm_md and not live_rc and bool(listings) and any(listings) != spec["typed_only"]
+        config_ok = (
+            arm_md
+            and not live_rc
+            and listed is not None
+            and all((s in listed) != spec["typed_only"] for s in TYPED_SKILLS)
+        )
 
     def turn_of(i: int | None) -> int | None:
         return None if i is None else sum(p <= i for p in prompts)
 
-    first_load = min((idx for _, idx in loads), default=None)
-    # Valid: the model made an attempt that was not cut short by a rejection or an interrupt. A usage stop that
-    # follows a completed result only ends the run; the cell itself stays valid.
-    attempted = (bool(res) and not (res.get("is_error") and (res.get("num_turns") or 0) <= 1)) or (
-        not res and bool(status.get("timeout")) and turns_seen
+    expected = len(task.get("turns") or [task["prompt"]])  # results the script should produce, one per turn
+    answered = len(every) >= expected
+    discussion_ok = all(not r.get("is_error") for r in every[: expected - 1])
+    # Valid: the model made an attempt at the final prompt that was not cut short by a rejection or an interrupt.
+    # A timeout while it worked counts as an attempt; a usage stop after a completed result only ends the run.
+    attempted = (answered and not (res.get("is_error") and (res.get("num_turns") or 0) <= 1)) or (
+        not answered and bool(status.get("timeout")) and after_final
     )
-    rejected = bool(status.get("usage_stop")) and (not res or bool(res.get("is_error")))
-    complete = status.get("turns_sent", 1) == status.get("turns_total", 1)  # every scripted turn was sent
+    rejected = bool(status.get("usage_stop")) and (not answered or bool(res.get("is_error")))
     valid = (
         attempted
-        and complete
+        and turns_seen
+        and discussion_ok
         and not rejected
         and not status.get("interrupted")
         and not status.get("skipped")
         and config_ok is not False
     )
+    usage_keys = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
     return {
         "valid": valid,
+        "answered": answered,
         "py_edit": first_edit is not None,
         "subagent_py_write": sub_py_write,
         "guidance_before_edit": before,
         "edit_turn": turn_of(first_edit),
-        "load_turn": turn_of(first_load),
-        "final_edited_py": None if final_idx is None else any(w > final_idx for w in py_writes),
+        "load_turn": turn_of(min((idx for _, idx in loads), default=None)),
         "config_ok": config_ok,
         "turns_sent": status.get("turns_sent"),
         "loads": sorted({k for k, _ in loads}),
@@ -771,10 +790,10 @@ def process_metrics(cell: Path, meta: dict) -> dict:
             for k in ("inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens")
         )
         if model_usage
-        else sum(usage.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")),
+        else sum((r.get("usage") or {}).get(k) or 0 for r in every for k in usage_keys),
         "output_tokens": sum(m.get("outputTokens") or 0 for m in model_usage)
         if model_usage
-        else usage.get("output_tokens"),
+        else sum((r.get("usage") or {}).get("output_tokens") or 0 for r in every),
         "is_error": bool(res.get("is_error")) if res else True,
     }
 
@@ -804,11 +823,11 @@ def score_cell(cell: Path) -> dict:
     ctx = graders.Ctx(
         ws=cell / "ws",
         task_dir=TASKS_DIR / (TASKS[meta["task"]]["fixture"] or meta["task"]),
-        reply=res.get("result") or "",
+        reply=(res.get("result") or "") if pm["answered"] else "",
         date=meta["date"],
         vault=Path(meta["vault"]) if meta["vault"] else None,
         base_rev=meta.get("fixture_rev", "HEAD"),
-        turn={"edited_py": pm["final_edited_py"], "skills": pm["skills"]},
+        turn={"skills": pm["skills"]},
     )
     checks = graders.grade(meta["task"], ctx)
     applicable = [v for v in checks.values() if v is not None]
@@ -827,64 +846,110 @@ def score_cell(cell: Path) -> dict:
 
 
 def metric_tests() -> list[str]:
-    """process_metrics on synthetic transcripts: turn counting, final-turn edits, the phase-2 config check and
-    validity of an incomplete conversation. Returns failure descriptions."""
+    """process_metrics on synthetic transcripts: turn counting, skill loads, the phase-2 configuration check and
+    validity of incomplete or failed conversations. Returns failure descriptions."""
     fails = []
 
     def user(text: str) -> dict:
         return {"type": "user", "message": {"role": "user", "content": text}}
 
-    def tool(name: str, **inp) -> dict:
-        return {
-            "type": "assistant",
-            "message": {"content": [{"type": "tool_use", "id": name, "name": name, "input": inp}]},
-        }
+    def tool(name: str, tid: str = "", **inp) -> dict:
+        use = {"type": "tool_use", "id": tid or name, "name": name, "input": inp}
+        return {"type": "assistant", "message": {"content": [use]}}
+
+    def denied(tid: str) -> dict:
+        res = {"type": "tool_result", "tool_use_id": tid, "is_error": True, "content": "denied"}
+        return {"type": "user", "message": {"content": [res]}}
 
     def att(kind: str, **kw) -> dict:
         return {"type": "attachment", "attachment": {"type": kind, **kw}}
 
-    def conf(arm: str, listed: bool) -> list[dict]:
-        return [
-            att("skill_listing", content=f"- {TYPED_SKILL}: ..." if listed else "- other: ..."),
-            att("instructions", files=[{"path": "/w/.claude/CLAUDE.md", "content": ARMS[arm]["marker"]}]),
-        ]
+    def result(error: bool = False) -> dict:
+        return {"type": "result", "session_id": "s", "num_turns": 2, "is_error": error, "result": "r"}
 
     with tempfile.TemporaryDirectory() as t:
-        ws = Path(t) / "ws"
-        edit_final = tool("Edit", file_path=str(ws / "variance.py"))
-        talk = [user(PREAMBLE[0]), tool("Skill", skill="python-guidelines"), user(PREAMBLE[1])]
-        final = [user(TASKS["L2"]["prompt"])]
+        cell = Path(t)
+        ws = cell / "ws"
+        overlay = str(ws / ".claude/CLAUDE.md")
+
+        def conf(arm: str, listed: bool, path: str = overlay) -> list[dict]:
+            return [
+                att("skill_listing", names=[*TYPED_SKILLS, "other"] if listed else ["other"]),
+                att("instructions", files=[{"path": path, "content": ARMS[arm]["marker"]}]),
+            ]
+
+        talk = [user(PREAMBLE[0]), tool("Skill", skill="python-guidelines"), user(PREAMBLE[1]), user(PREAMBLE[2])]
+        final = [user(TASKS["L2"]["prompt"]), {"type": "assistant", "message": {"content": [{"type": "text"}]}}]
+        four = [result()] * 4
+        m0, b0 = conf("M0", True) + talk + final, conf("B0", False) + talk + final
         live = [att("instructions", files=[{"path": str(LIVE_RC), "content": "x"}])]
         cases = [
             (
                 "m0",
                 "M0",
-                conf("M0", True) + talk + final + [edit_final],
-                4,
-                {"config_ok": True, "valid": True, "edit_turn": 3, "load_turn": 1, "final_edited_py": True},
+                m0 + [tool("Edit", file_path=str(ws / "v.py"))],
+                four,
+                {},
+                {"config_ok": True, "valid": True, "answered": True, "edit_turn": 4, "load_turn": 1},
             ),
-            ("b0", "B0", conf("B0", False) + talk + final, 4, {"config_ok": True, "final_edited_py": False}),
-            ("b0_listed", "B0", conf("B0", True) + talk + final, 4, {"config_ok": False, "valid": False}),
-            ("m0_hidden", "M0", conf("M0", False) + talk + final, 4, {"config_ok": False}),
-            ("wrong_text", "B0", conf("M0", False) + talk + final, 4, {"config_ok": False}),
-            ("live_rc", "M0", conf("M0", True) + live + talk + final, 4, {"config_ok": False, "valid": False}),
+            ("b0", "B0", b0, four, {}, {"config_ok": True, "valid": True}),
+            ("b0_listed", "B0", conf("B0", True) + talk + final, four, {}, {"config_ok": False, "valid": False}),
             (
-                "earlier_edit",
-                "M0",
-                conf("M0", True) + talk[:2] + [tool("Write", file_path=str(ws / "a.py"))] + talk[2:] + final,
-                4,
-                {"edit_turn": 1, "final_edited_py": False},
+                "b0_one_listed",
+                "B0",
+                [att("skill_listing", names=["karpathy-guidelines"]), conf("B0", False)[1]] + talk + final,
+                four,
+                {},
+                {"config_ok": False},
             ),
-            ("incomplete", "M0", conf("M0", True) + talk, 3, {"valid": False, "final_edited_py": None}),
+            ("m0_hidden", "M0", conf("M0", False) + talk + final, four, {}, {"config_ok": False}),
+            ("wrong_text", "B0", conf("M0", False) + talk + final, four, {}, {"config_ok": False}),
+            (
+                "marker_elsewhere",
+                "B0",
+                conf("B0", False, "/x/CLAUDE.md") + talk + final,
+                four,
+                {},
+                {"config_ok": False},
+            ),
+            ("live_rc_loaded", "M0", conf("M0", True) + live + talk + final, four, {}, {"config_ok": False}),
+            ("live_rc_bash", "B0", b0 + [tool("Bash", command=f"cat {LIVE_RC}")], four, {}, {"config_ok": False}),
+            (
+                "live_rc_denied_read",
+                "B0",
+                b0 + [tool("Read", "r1", file_path=str(LIVE_RC)), denied("r1")],
+                four,
+                {},
+                {"config_ok": True},
+            ),
+            (
+                "skill_read",
+                "M0",
+                m0 + [tool("Bash", command="cat ~/.claude/skills/research-note/SKILL.md")],
+                four,
+                {},
+                {"skills": ["main: python-guidelines", "main: research-note (read)"]},
+            ),
+            ("unanswered", "M0", m0, [result()] * 3, {}, {"valid": False, "answered": False}),
+            ("timeout_in_final", "M0", m0, [result()] * 3, {"timeout": True}, {"valid": True, "answered": False}),
+            (
+                "timeout_before_final",
+                "M0",
+                conf("M0", True) + talk,
+                [result()] * 2,
+                {"timeout": True},
+                {"valid": False},
+            ),
+            ("discussion_error", "M0", m0, [result(), result(True), result(), result()], {}, {"valid": False}),
+            ("no_transcript", "A0", [], four, {}, {"valid": False}),  # A0: no configuration check to mask it
         ]
-        for label, arm, recs, sent, want in cases:
-            cell = Path(t)
+        for label, arm, recs, res, status, want in cases:
             shutil.rmtree(cell / "claude_project", ignore_errors=True)
             (cell / "claude_project").mkdir()
             ws.mkdir(exist_ok=True)
             (cell / "claude_project/s.jsonl").write_text("\n".join(json.dumps(r) for r in recs))
-            (cell / "out.jsonl").write_text(json.dumps({"type": "result", "session_id": "s", "num_turns": 2}))
-            (cell / "status.json").write_text(json.dumps({"turns_total": 4, "turns_sent": sent}))
+            (cell / "out.jsonl").write_text("\n".join(json.dumps(r) for r in res))
+            (cell / "status.json").write_text(json.dumps({"turns_total": 4, "turns_sent": 4, **status}))
             got = process_metrics(cell, {"arm": arm, "task": "L2"})
             wrong = {k: got[k] for k in want if got[k] != want[k]}
             if wrong:
