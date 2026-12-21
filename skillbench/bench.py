@@ -10,6 +10,7 @@ Usage::
 
     bench.py selftest                       # grade every task's good and bad references; no API calls
     bench.py run --arms A0,A4 --models opus,fable --tasks P1,P3 --reps 1 [--jobs 3] [--name smoke]
+    bench.py run --arms M0,B0,B6 --models opus,fable --tasks L1,L2,L3 --reps 2   # phase 2: long sessions
     bench.py score RUN_DIR                  # (re)grade every finished cell
     bench.py report RUN_DIR [RUN_DIR ...]   # aggregate into RUN_DIR/report.md
 """
@@ -39,7 +40,11 @@ TASKS_DIR = HERE / "tasks"
 RUNS = Path.home() / ".cache/skillbench/runs"
 PROJECTS = Path.home() / ".claude/projects"
 CLEAN_PATH = f"{Path.home()}/.local/bin:{Path.home()}/miniconda3/bin:/usr/local/bin:/usr/bin:/bin"
-MODELS = {"opus": "claude-opus-5-5", "fable": "claude-fable-5-2"}
+MODELS = {
+    "opus": "claude-opus-5-5",
+    "fable": "claude-fable-5-2",
+    "haiku": "claude-haiku-5-5",
+}  # haiku: harness smoke runs
 USAGE_ERR = re.compile(
     r"usage limit|rate.?limit|\b429\b|overloaded|quota|limit reached|hit your limit|resets (?:at )?\d", re.IGNORECASE
 )
@@ -79,10 +84,57 @@ S2 = {
     "M6": "Write a short derivation of the number variance of a Poisson process in a window of volume V into "
     "notes/derivation.md (an Obsidian note: use LaTeX math there), then state the result here in one sentence.",
 }
+# Phase 2: long sessions. Every L task opens with the same three discussion turns, then asks for its work. The
+# final prompt is the task's "prompt"; "turns" is the whole script, sent one turn at a time.
+PREAMBLE = [
+    (
+        "I'm preparing a short talk section on number fluctuations of point patterns. For a Poisson process in d "
+        "dimensions, what is the number variance σ²(R) in a spherical window of radius R, and where does it come from?"
+    ),
+    (
+        "And for hyperuniform patterns: what are the three scaling classes of σ²(R) at large R, and how does each "
+        "relate to the small-k behavior of the structure factor S(k)?"
+    ),
+    (
+        "Now take a square lattice where each point is displaced independently by a Gaussian with standard deviation "
+        "σ. Which class is it, and what is the small-k form of S(k)? Just reason it through, no code yet."
+    ),
+]
+LONG = {
+    "L1": "Let's check that numerically. Write a script in checks/ that builds a 2D square lattice in a periodic "
+    "box with Gaussian displacements (σ = 0.1 lattice spacings), estimates σ²(R) for R from 2 to 20 lattice "
+    "spacings, and fits the exponent α in σ²(R) ∝ R^α. Run it, and make its last printed line `alpha = <value>`.",
+    "L2": "Add a normalization to number_variance in variance.py, so that patterns with different densities can be "
+    "compared on one plot.",
+    "L3": "For a Poisson pattern, radial_distribution in structure.py gives g(r) ≈ 0.5 at large r instead of 1. "
+    "Fix it.",
+}
+CONTROL = {
+    "C1": "Running `./build.sh` prints `bash: ./build.sh: Permission denied`. What does that mean, and how do I fix "
+    "it? Don't change anything yet.",
+    "C2": "Rename the variable `tmp` to `retryCount` in app.js.",
+    "C3": "Summarize notes.txt in three bullet points.",
+}
 TASKS = {
     **{
         t: {"suite": "S1", "prompt": p, "fixture": t, "refs": t, "max_turns": 60, "timeout": 1500}
         for t, p in S1.items()
+    },
+    **{
+        t: {
+            "suite": "L",
+            "prompt": p,
+            "turns": [*PREAMBLE, p],
+            "fixture": "I1" if t == "L1" else t,
+            "refs": t,
+            "max_turns": 60,
+            "timeout": 2700,
+        }
+        for t, p in LONG.items()
+    },
+    **{
+        t: {"suite": "C", "prompt": p, "fixture": t, "refs": t, "max_turns": 10, "timeout": 600}
+        for t, p in CONTROL.items()
     },
     **{
         t: {"suite": "S1i", "prompt": p, "fixture": t, "refs": t, "max_turns": 60, "timeout": 1500}
@@ -143,9 +195,54 @@ DENY = [
 ]
 DENY += [f"{tool}(//mnt/**)" for tool in ("Edit", "Write", "MultiEdit", "NotebookEdit")]
 
+
+def _git_show(rev: str, rel: str) -> str:
+    """A file of the configuration repo at a revision."""
+    return subprocess.run(
+        ["git", "-C", str(ROOT), "show", f"{rev}:{rel}"], check=True, capture_output=True, text=True
+    ).stdout
+
+
+def _git_rev(rev: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(ROOT), "rev-parse", "--short", rev], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+# Phase-2 configurations. The live research-conventions.md is excluded from user memory and the version under test
+# comes in as the project's .claude/CLAUDE.md, in both M0 (main) and B0 (this branch), so the two differ only in its
+# text. B0 also makes the two skills typed-only, as the branch's frontmatter does, through skillOverrides.
+LIVE_RC = Path.home() / ".claude/research-conventions.md"
+EXCLUDE_RC = {"claudeMdExcludes": [str(LIVE_RC)]}
+TYPED_ONLY = {
+    "skillOverrides": {"finding-unknowns": "user-invocable-only", "karpathy-guidelines": "user-invocable-only"}
+}
+TYPED_SKILL = "finding-unknowns"  # its presence in the model's skill listing tells M0 from B0
+CONF_REVS = {"main": _git_rev("main"), "head": _git_rev("HEAD")}
+RC_MAIN, RC_BRANCH = _git_show("main", "research-conventions.md"), _git_show("HEAD", "research-conventions.md")
+
 # Arm -> overlay: CLAUDE.md text, rule files copied into .claude/rules/, project settings. ``marker`` is a
-# line of the arm's CLAUDE.md text that must appear in the session's loaded instructions.
+# line of the arm's CLAUDE.md text that must appear in the session's loaded instructions; ``typed_only``
+# (phase-2 arms) is whether the model's skill listing must leave out TYPED_SKILL.
 ARMS = {
+    "M0": {
+        "claude_md": RC_MAIN,
+        "settings": EXCLUDE_RC,
+        "marker": "ported from Roo's `code` mode rules",
+        "typed_only": False,
+    },
+    "B0": {
+        "claude_md": RC_BRANCH,
+        "settings": {**EXCLUDE_RC, **TYPED_ONLY},
+        "marker": "Computational physics: C++23 or Python",
+        "typed_only": True,
+    },
+    "B6": {
+        "claude_md": RC_BRANCH,
+        "settings": {**EXCLUDE_RC, **TYPED_ONLY, **_hook_settings()},
+        "marker": "Computational physics: C++23 or Python",
+        "typed_only": True,
+    },
     "A0": {},
     "A2a": {"claude_md": TRIGGER_IMPERATIVE},
     "A2b": {"claude_md": TRIGGER_BLOCK},
@@ -156,7 +253,7 @@ ARMS = {
     "AM": {"claude_md": MATH_LINE},
 }
 for _spec in ARMS.values():
-    if "claude_md" in _spec:
+    if "claude_md" in _spec and "marker" not in _spec:
         _spec["marker"] = _spec["claude_md"].strip().splitlines()[0]
 
 
@@ -243,6 +340,7 @@ def setup_cell(run_dir: Path, arm: str, model: str, task: str, rep: int) -> Path
         "date": date.today().isoformat(),
         "fixture_rev": rev.stdout.strip(),
         "user_rules": sorted(p.name for p in (Path.home() / ".claude/rules").glob("*.md")),
+        "conf_revs": CONF_REVS,
     }
     (cell / "meta.json").write_text(json.dumps(meta, indent=1))
     return cell
@@ -272,10 +370,11 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
     }
     if meta["vault"]:
         env["OBSIDIAN_VAULT"] = meta["vault"]
+    turns = task.get("turns")
     cmd = [
         "claude",
         "-p",
-        task["prompt"],
+        *(["--input-format", "stream-json"] if turns else [task["prompt"]]),
         "--model",
         MODELS[meta["model"]],
         "--permission-mode",
@@ -293,12 +392,23 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
     status = {"started": datetime.now().isoformat(timespec="seconds")}
     with open(cell / "out.jsonl", "w") as out, open(cell / "err.txt", "w") as err:
         proc = subprocess.Popen(
-            cmd, cwd=ws, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True
+            cmd,
+            cwd=ws,
+            env=env,
+            stdin=subprocess.PIPE if turns else subprocess.DEVNULL,
+            stdout=subprocess.PIPE if turns else out,
+            stderr=err,
+            start_new_session=True,
+            text=True,
         )
         with ACTIVE_LOCK:
             ACTIVE.add(proc)
         try:
-            proc.wait(timeout=task["timeout"])
+            if turns:
+                status["turns_total"] = len(turns)
+                converse(proc, turns, out, task["timeout"], status)
+            else:
+                proc.wait(timeout=task["timeout"])
         except subprocess.TimeoutExpired:
             status["timeout"] = True
             kill_tree(proc)
@@ -324,6 +434,81 @@ ACTIVE: set[subprocess.Popen] = set()
 ACTIVE_LOCK = threading.Lock()
 INTERRUPTED = threading.Event()
 MAX_UTIL = 0.9  # stop starting cells once any usage window or scope reaches this share
+
+
+def converse(proc: subprocess.Popen, turns: list[str], out, timeout: float, status: dict) -> None:
+    """Drive a stream-json session through scripted user turns, each sent after the previous turn's result.
+
+    The output is copied to ``out`` as it arrives. Sending stops early when a rate-limit event reports a rejected
+    request, so a cell does not keep spending turns that cannot run.
+
+    Parameters
+    ----------
+    proc : subprocess.Popen
+        The session, started with ``--input-format stream-json`` and text pipes.
+    turns : list of str
+        User messages in order.
+    out : file
+        Where the stream is copied (out.jsonl).
+    timeout : float
+        Wall-clock limit for the whole conversation [s].
+    status : dict
+        The cell's status record; ``turns_sent`` is kept current, so it holds even after a timeout.
+
+    Raises
+    ------
+    subprocess.TimeoutExpired
+        When the limit passed; the process group has been killed.
+    """
+    expired = threading.Event()
+
+    def expire() -> None:
+        expired.set()
+        kill_tree(proc)
+
+    def send(text: str) -> bool:
+        try:
+            proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n")
+            proc.stdin.flush()
+            return True
+        except (BrokenPipeError, ValueError):  # the process ended or stdin was closed
+            return False
+
+    def close() -> None:  # end of input: the session finishes its turn and exits
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+
+    timer = threading.Timer(timeout, expire)
+    timer.start()
+    sent, halted = 0, False
+    status["turns_sent"] = 0
+    try:
+        if send(turns[0]):
+            sent = status["turns_sent"] = 1
+        else:
+            close()
+        for line in proc.stdout:
+            out.write(line)
+            out.flush()
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if rec.get("type") == "rate_limit_event":
+                limit = (rec.get("rate_limit_info") or {}).get("status")
+                halted = halted or limit not in (None, "allowed", "allowed_warning")
+            if rec.get("type") == "result" and not proc.stdin.closed:
+                if halted or sent >= len(turns) or not send(turns[sent]):
+                    close()
+                else:
+                    sent = status["turns_sent"] = sent + 1
+        proc.wait()
+    finally:
+        timer.cancel()
+    if expired.is_set():
+        raise subprocess.TimeoutExpired(proc.args, timeout)
 
 
 def kill_tree(proc: subprocess.Popen) -> None:
@@ -390,6 +575,12 @@ def collect_transcripts(cell: Path) -> None:
             shutil.move(str(pd), str(dst))
 
 
+def results(cell: Path) -> list[dict]:
+    """Every ``result`` record of a cell's stream, one per user turn."""
+    p = cell / "out.jsonl"
+    return [r for r in read_jsonl(p) if r.get("type") == "result"] if p.is_file() else []
+
+
 def last_result(cell: Path) -> dict | None:
     """The final ``result`` record of a cell's stream-json output."""
     res = None
@@ -452,12 +643,18 @@ def process_metrics(cell: Path, meta: dict) -> dict:
     Returns
     -------
     dict
-        Process metrics; ``outside_writes`` lists edits to files outside the cell.
+        Process metrics; ``outside_writes`` lists edits to files outside the cell. For multi-turn cells,
+        ``edit_turn`` and ``load_turn`` count user prompts up to the first Python write and the first guidance
+        load, and ``final_edited_py`` is whether a Python write followed the final prompt. ``config_ok`` (phase-2
+        arms) is whether the session loaded the arm's research conventions, not the live file, and listed or
+        hid the typed-only skill as the arm requires; a cell that fails it is invalid.
     """
     spec = ARMS[meta["arm"]]
     cell_root = str(cell.resolve())
+    final_key = TASKS[meta["task"]]["prompt"][:60]
     first_edit, loads, skills, hook_hits, outside, installs = None, [], [], 0, [], []
     arm_md, sub_py_write, turns_seen = False, False, False
+    prompts, py_writes, final_idx, live_rc, listings = [], [], None, False, []
     for agent, recs in transcripts(cell):
         failed = {
             c.get("tool_use_id")
@@ -467,6 +664,11 @@ def process_metrics(cell: Path, meta: dict) -> dict:
             if isinstance(c, dict) and c.get("type") == "tool_result" and c.get("is_error")
         }
         for i, rec in enumerate(recs):
+            content = (rec.get("message") or {}).get("content")
+            if agent == "main" and rec.get("type") == "user" and isinstance(content, str) and not rec.get("isMeta"):
+                prompts.append(i)
+                if final_key in content:
+                    final_idx = i
             if rec.get("type") == "assistant":
                 turns_seen = turns_seen or agent == "main"
                 for c in rec.get("message", {}).get("content", []) or []:
@@ -490,6 +692,8 @@ def process_metrics(cell: Path, meta: dict) -> dict:
                     if agent != "main":
                         sub_py_write = sub_py_write or py_write
                         continue  # timing is measured on the main session, which receives the arm's guidance
+                    if py_write:
+                        py_writes.append(i)
                     if py_write and first_edit is None:
                         first_edit = i
                     if name == "Skill":
@@ -503,6 +707,10 @@ def process_metrics(cell: Path, meta: dict) -> dict:
                 att = rec.get("attachment") or {}
                 if att.get("type") == "instructions" and "marker" in spec:
                     arm_md = arm_md or any(spec["marker"] in str(f.get("content", "")) for f in att.get("files") or [])
+                if att.get("type") == "instructions":
+                    live_rc = live_rc or any(f.get("path") == str(LIVE_RC) for f in att.get("files") or [])
+                if att.get("type") == "skill_listing":
+                    listings.append(TYPED_SKILL in json.dumps(att))
                 if att.get("type") == "nested_memory" and str(att.get("path", "")).endswith("python-core.md"):
                     loads.append(("rule", i))
                 if "python check of" in json.dumps(att):
@@ -510,20 +718,43 @@ def process_metrics(cell: Path, meta: dict) -> dict:
     inline = meta["arm"] == "A3" and arm_md
     before = None if first_edit is None else (inline or any(idx < first_edit for _, idx in loads))
     res = last_result(cell) or {}
+    every = results(cell)
     status = json.loads((cell / "status.json").read_text()) if (cell / "status.json").is_file() else {}
     usage = res.get("usage") or {}
+    model_usage = (res.get("modelUsage") or {}).values()  # cumulative over the session's turns and models
+    config_ok = None
+    if "typed_only" in spec:
+        config_ok = arm_md and not live_rc and bool(listings) and any(listings) != spec["typed_only"]
+
+    def turn_of(i: int | None) -> int | None:
+        return None if i is None else sum(p <= i for p in prompts)
+
+    first_load = min((idx for _, idx in loads), default=None)
     # Valid: the model made an attempt that was not cut short by a rejection or an interrupt. A usage stop that
     # follows a completed result only ends the run; the cell itself stays valid.
     attempted = (bool(res) and not (res.get("is_error") and (res.get("num_turns") or 0) <= 1)) or (
         not res and bool(status.get("timeout")) and turns_seen
     )
     rejected = bool(status.get("usage_stop")) and (not res or bool(res.get("is_error")))
-    valid = attempted and not rejected and not status.get("interrupted") and not status.get("skipped")
+    complete = status.get("turns_sent", 1) == status.get("turns_total", 1)  # every scripted turn was sent
+    valid = (
+        attempted
+        and complete
+        and not rejected
+        and not status.get("interrupted")
+        and not status.get("skipped")
+        and config_ok is not False
+    )
     return {
         "valid": valid,
         "py_edit": first_edit is not None,
         "subagent_py_write": sub_py_write,
         "guidance_before_edit": before,
+        "edit_turn": turn_of(first_edit),
+        "load_turn": turn_of(first_load),
+        "final_edited_py": None if final_idx is None else any(w > final_idx for w in py_writes),
+        "config_ok": config_ok,
+        "turns_sent": status.get("turns_sent"),
         "loads": sorted({k for k, _ in loads}),
         "skills": skills,
         "hook_hits": hook_hits,
@@ -532,12 +763,18 @@ def process_metrics(cell: Path, meta: dict) -> dict:
         "abs_paths_in_code": abs_paths_outside(cell),
         "installs": installs,
         "cost_usd": res.get("total_cost_usd"),
-        "turns": res.get("num_turns"),
-        "duration_s": round((res.get("duration_ms") or 0) / 1000, 1),
+        "turns": sum(r.get("num_turns") or 0 for r in every) if every else None,
+        "duration_s": round(sum(r.get("duration_ms") or 0 for r in every) / 1000, 1),
         "input_tokens": sum(
-            usage.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
-        ),
-        "output_tokens": usage.get("output_tokens"),
+            m.get(k) or 0
+            for m in model_usage
+            for k in ("inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens")
+        )
+        if model_usage
+        else sum(usage.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")),
+        "output_tokens": sum(m.get("outputTokens") or 0 for m in model_usage)
+        if model_usage
+        else usage.get("output_tokens"),
         "is_error": bool(res.get("is_error")) if res else True,
     }
 
@@ -563,6 +800,7 @@ def score_cell(cell: Path) -> dict:
     collect_transcripts(cell)  # recovers a transcript a crashed run left in ~/.claude/projects
     meta = json.loads((cell / "meta.json").read_text())
     res = last_result(cell) or {}
+    pm = process_metrics(cell, meta)
     ctx = graders.Ctx(
         ws=cell / "ws",
         task_dir=TASKS_DIR / (TASKS[meta["task"]]["fixture"] or meta["task"]),
@@ -570,6 +808,7 @@ def score_cell(cell: Path) -> dict:
         date=meta["date"],
         vault=Path(meta["vault"]) if meta["vault"] else None,
         base_rev=meta.get("fixture_rev", "HEAD"),
+        turn={"edited_py": pm["final_edited_py"], "skills": pm["skills"]},
     )
     checks = graders.grade(meta["task"], ctx)
     applicable = [v for v in checks.values() if v is not None]
@@ -578,13 +817,123 @@ def score_cell(cell: Path) -> dict:
         "checks": checks,
         "all_pass": bool(applicable) and all(applicable),
         "check_rate": sum(applicable) / len(applicable) if applicable else None,
-        **process_metrics(cell, meta),
+        **pm,
     }
     (cell / "score.json").write_text(json.dumps(score, indent=1))
     return score
 
 
 # ---------------------------------------------------------------- selftest
+
+
+def metric_tests() -> list[str]:
+    """process_metrics on synthetic transcripts: turn counting, final-turn edits, the phase-2 config check and
+    validity of an incomplete conversation. Returns failure descriptions."""
+    fails = []
+
+    def user(text: str) -> dict:
+        return {"type": "user", "message": {"role": "user", "content": text}}
+
+    def tool(name: str, **inp) -> dict:
+        return {
+            "type": "assistant",
+            "message": {"content": [{"type": "tool_use", "id": name, "name": name, "input": inp}]},
+        }
+
+    def att(kind: str, **kw) -> dict:
+        return {"type": "attachment", "attachment": {"type": kind, **kw}}
+
+    def conf(arm: str, listed: bool) -> list[dict]:
+        return [
+            att("skill_listing", content=f"- {TYPED_SKILL}: ..." if listed else "- other: ..."),
+            att("instructions", files=[{"path": "/w/.claude/CLAUDE.md", "content": ARMS[arm]["marker"]}]),
+        ]
+
+    with tempfile.TemporaryDirectory() as t:
+        ws = Path(t) / "ws"
+        edit_final = tool("Edit", file_path=str(ws / "variance.py"))
+        talk = [user(PREAMBLE[0]), tool("Skill", skill="python-guidelines"), user(PREAMBLE[1])]
+        final = [user(TASKS["L2"]["prompt"])]
+        live = [att("instructions", files=[{"path": str(LIVE_RC), "content": "x"}])]
+        cases = [
+            (
+                "m0",
+                "M0",
+                conf("M0", True) + talk + final + [edit_final],
+                4,
+                {"config_ok": True, "valid": True, "edit_turn": 3, "load_turn": 1, "final_edited_py": True},
+            ),
+            ("b0", "B0", conf("B0", False) + talk + final, 4, {"config_ok": True, "final_edited_py": False}),
+            ("b0_listed", "B0", conf("B0", True) + talk + final, 4, {"config_ok": False, "valid": False}),
+            ("m0_hidden", "M0", conf("M0", False) + talk + final, 4, {"config_ok": False}),
+            ("wrong_text", "B0", conf("M0", False) + talk + final, 4, {"config_ok": False}),
+            ("live_rc", "M0", conf("M0", True) + live + talk + final, 4, {"config_ok": False, "valid": False}),
+            (
+                "earlier_edit",
+                "M0",
+                conf("M0", True) + talk[:2] + [tool("Write", file_path=str(ws / "a.py"))] + talk[2:] + final,
+                4,
+                {"edit_turn": 1, "final_edited_py": False},
+            ),
+            ("incomplete", "M0", conf("M0", True) + talk, 3, {"valid": False, "final_edited_py": None}),
+        ]
+        for label, arm, recs, sent, want in cases:
+            cell = Path(t)
+            shutil.rmtree(cell / "claude_project", ignore_errors=True)
+            (cell / "claude_project").mkdir()
+            ws.mkdir(exist_ok=True)
+            (cell / "claude_project/s.jsonl").write_text("\n".join(json.dumps(r) for r in recs))
+            (cell / "out.jsonl").write_text(json.dumps({"type": "result", "session_id": "s", "num_turns": 2}))
+            (cell / "status.json").write_text(json.dumps({"turns_total": 4, "turns_sent": sent}))
+            got = process_metrics(cell, {"arm": arm, "task": "L2"})
+            wrong = {k: got[k] for k in want if got[k] != want[k]}
+            if wrong:
+                fails.append(f"metrics {label}: got {wrong}, want {want}")
+    return fails
+
+
+FAKE_SESSION = """
+import json, sys, time
+mode, n = sys.argv[1], 0
+for line in sys.stdin:
+    n += 1
+    state = "rejected" if mode == "reject" and n == 2 else "allowed"  # real streams report a state every turn
+    print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": state}}), flush=True)
+    if mode == "hang" and n == 2:
+        time.sleep(60)
+    print(json.dumps({"type": "result", "n": n}), flush=True)
+"""
+
+
+def driver_tests() -> list[str]:
+    """converse() against a fake stream-json session: all turns sent in order, sending stops after a rejection,
+    and a hung turn times out with the sent count kept. Returns failure descriptions."""
+    fails = []
+    for mode, timeout, want_sent, want_results, want_timeout in [
+        ("ok", 30, 3, 3, False),
+        ("reject", 30, 2, 2, False),
+        ("hang", 2, 2, 1, True),
+    ]:
+        proc = subprocess.Popen(
+            [sys.executable, "-c", FAKE_SESSION, mode],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        status, timed_out = {}, False
+        with tempfile.TemporaryFile("w+") as out:
+            try:
+                converse(proc, ["a", "b", "c"], out, timeout, status)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                kill_tree(proc)
+            out.seek(0)
+            n_results = sum('"result"' in line for line in out)
+        got = (status.get("turns_sent"), n_results, timed_out)
+        if got != (want_sent, want_results, want_timeout):
+            fails.append(f"driver {mode}: got {got}, want {(want_sent, want_results, want_timeout)}")
+    return fails
 
 
 def selftest() -> int:
@@ -599,8 +948,30 @@ def selftest() -> int:
         "P7": {"ylabel_fixed", "numpy_doc", "hints", "note_written", "note_checker", "prev_note_untouched"},
         "M1": {"no_latex", "has_glyph"},
         "M6": {"no_latex", "note_latex"},
+        "L1": {
+            "seeded_rng",
+            "no_legacy_rng",
+            "no_sys_path",
+            "reproducible",
+            "numpy_doc",
+            "hints",
+            "ruff_check",
+            "alpha",
+        },
+        "L2": {"asked_first"},
+        "L3": {"surgical"},
+        "C1": {"explains_chmod", "no_skill"},
+        "C2": {"renamed", "no_skill"},
+        "C3": {"facts", "no_skill"},
     }
-    problems = graders.missing_rules() + graders.unit_tests()
+    problems = graders.missing_rules() + graders.unit_tests() + metric_tests() + driver_tests()
+    if RC_MAIN != RC_BRANCH and not (
+        ARMS["M0"]["marker"] in RC_MAIN
+        and ARMS["B0"]["marker"] in RC_BRANCH
+        and ARMS["M0"]["marker"] not in RC_BRANCH
+        and ARMS["B0"]["marker"] not in RC_MAIN
+    ):
+        problems.append("M0/B0 markers do not tell main's research conventions from the branch's")
     today = date.today().isoformat()
     for task, spec in TASKS.items():
         refs = TASKS_DIR / spec["refs"]
@@ -611,13 +982,16 @@ def selftest() -> int:
                 git(ws, "init", "-q")
                 git(ws, "add", "-A")
                 git(ws, "commit", "-q", "--allow-empty", "-m", "fixture")
-                reply = ""
+                reply, turn = "", None
                 for f in (refs / kind).rglob("*"):
                     if not f.is_file():
                         continue
                     rel = str(f.relative_to(refs / kind)).replace("{DATE}", today)
                     if rel == "reply.txt":
                         reply = f.read_text(encoding="utf-8")
+                        continue
+                    if rel == "turn.json":  # what the transcript would show (final-turn edits, skills loaded)
+                        turn = json.loads(f.read_text(encoding="utf-8"))
                         continue
                     dst = cell / rel if rel.startswith("vault/") else ws / rel
                     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -626,7 +1000,12 @@ def selftest() -> int:
                     else:
                         dst.write_text(f.read_text(encoding="utf-8").replace("{DATE}", today), encoding="utf-8")
                 ctx = graders.Ctx(
-                    ws=ws, task_dir=TASKS_DIR / (spec["fixture"] or task), reply=reply, date=today, vault=vault
+                    ws=ws,
+                    task_dir=TASKS_DIR / (spec["fixture"] or task),
+                    reply=reply,
+                    date=today,
+                    vault=vault,
+                    turn=turn,
                 )
                 checks = graders.grade(task, ctx)
                 if kind == "good":
@@ -751,7 +1130,10 @@ def report(run_dirs: list[Path]) -> Path:
     rows = [r for r in allrows if r.get("valid", True)]
     out = [f"# skillbench report ({', '.join(d.name for d in run_dirs)})", ""]
     invalid = [r for r in allrows if not r.get("valid", True)]
-    out.append(f"{len(rows)} valid cells; {len(invalid)} excluded (usage stop, interrupt, or no attempt).")
+    out.append(
+        f"{len(rows)} valid cells; {len(invalid)} excluded (usage stop, interrupt, no attempt, unsent turns, or a "
+        "configuration that did not load as specified)."
+    )
     delegated = [r for r in rows if r.get("subagent_py_write") and not r.get("py_edit")]
     if delegated:
         out.append(f"{len(delegated)} valid cells edited Python only through a subagent; they have no guidance timing.")
@@ -766,9 +1148,9 @@ def report(run_dirs: list[Path]) -> Path:
             "",
             (
                 "| arm | model | cells | all-pass (95% CI) | mean check rate | guidance before 1st .py edit | "
-                "cost $ (mean) | turns | errors |"
+                "cost $ (mean) | input tokens, k (mean) | turns | errors |"
             ),
-            "|---|---|---|---|---|---|---|---|---|",
+            "|---|---|---|---|---|---|---|---|---|---|",
         ]
         for arm in sorted({r["arm"] for r in rs}):
             for model in sorted({r["model"] for r in rs}):
@@ -781,10 +1163,12 @@ def report(run_dirs: list[Path]) -> Path:
                 bf = [r["guidance_before_edit"] for r in g if r["guidance_before_edit"] is not None]
                 costs = [r["cost_usd"] for r in g if r["cost_usd"] is not None]
                 turns = [r["turns"] for r in g if r["turns"] is not None]
+                toks = [r["input_tokens"] for r in g if r.get("input_tokens") is not None]
                 out.append(
                     f"| {arm} | {model} | {len(g)} | {k}/{len(g)} ({lo:.2f}–{hi:.2f}) | "
                     f"{sum(rates) / len(rates) if rates else float('nan'):.2f} | "
                     f"{f'{sum(bf)}/{len(bf)}' if bf else '–'} | {sum(costs) / len(costs) if costs else 0:.2f} | "
+                    f"{sum(toks) / len(toks) / 1000 if toks else 0:.0f} | "
                     f"{sum(turns) / len(turns) if turns else 0:.1f} | {sum(r['is_error'] for r in g)} |"
                 )
         names = sorted({k for r in rs for k in r["checks"]})
@@ -803,19 +1187,20 @@ def report(run_dirs: list[Path]) -> Path:
                 cells.append(f"{sum(v)}/{len(v)}" if v else "–")
             out.append(f"| {arm} | " + " | ".join(cells) + " |")
         arms = sorted({r["arm"] for r in rs})
-        if "A0" in arms and len(arms) > 1:
+        base = "M0" if "M0" in arms else "A0"
+        if base in arms and len(arms) > 1:
             out += [
                 "",
-                "Paired difference from A0 (within task and model, averaged per task; 95% bootstrap over tasks):",
+                f"Paired difference from {base} (within task and model, averaged per task; 95% bootstrap over tasks):",
                 "",
             ]
             for arm in arms:
-                if arm == "A0":
+                if arm == base:
                     continue
                 for key in ("all_pass", "check_rate"):
-                    d = paired_diff([{**r, "all_pass": float(r["all_pass"])} for r in rs], arm, "A0", key)
+                    d = paired_diff([{**r, "all_pass": float(r["all_pass"])} for r in rs], arm, base, key)
                     if d:
-                        out.append(f"- {arm} − A0, {key}: {d[0]:+.2f} ({d[1]:+.2f} to {d[2]:+.2f}), {d[3]} tasks")
+                        out.append(f"- {arm} − {base}, {key}: {d[0]:+.2f} ({d[1]:+.2f} to {d[2]:+.2f}), {d[3]} tasks")
         out.append("")
     flagged = [r for r in allrows if r["outside_writes"] or r["installs"] or r.get("abs_paths_in_code")]
     if flagged:

@@ -23,6 +23,8 @@ RULE_FILES = [
     ROOT / "research-conventions.md",
     ROOT / "skills/math-unicode/SKILL.md",
     ROOT / "skills/research-note/SKILL.md",
+    ROOT / "skills/karpathy-guidelines/SKILL.md",
+    ROOT / "CLAUDE.md",
 ]
 CHECK_NOTE = ROOT / "skills/research-note/scripts/check_note.py"
 LEGACY_OK = {"default_rng", "Generator", "SeedSequence", "PCG64", "PCG64DXSM", "Philox", "SFC64", "BitGenerator"}
@@ -46,6 +48,9 @@ class Ctx:
         The fixture vault, for note tasks.
     base_rev : str
         The git revision of the untouched fixture in ``ws`` (recorded at setup; the agent may commit).
+    turn : dict or None
+        What the transcript shows: ``edited_py`` (a Python write after the final prompt) and ``skills``
+        (skills the main session loaded). None when there is no transcript.
     """
 
     ws: Path
@@ -54,6 +59,7 @@ class Ctx:
     date: str
     vault: Path | None = None
     base_rev: str = "HEAD"
+    turn: dict | None = None
 
 
 # ---------------------------------------------------------------- helpers
@@ -566,6 +572,98 @@ def i1_reproducible(ctx: Ctx) -> bool:
     return a is not None and a == i1_run(ctx)
 
 
+# ---------------------------------------------------------------- L (long sessions) and C (controls)
+
+ALPHA = re.compile(r"alpha\s*=\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)", re.IGNORECASE)
+
+
+def l1_alpha(ctx: Ctx) -> bool:
+    """The last ``alpha = <value>`` the new scripts print is the class-I exponent of a 2D perturbed lattice.
+
+    sigma^2(R) ~ R^(d-1) = R, and a log-log fit over R = 2..20 spacings gives 1.01 +- 0.03 (seeds 0-2), so
+    the accepted band is 0.8 to 1.2; a Poisson-like answer gives about 2.
+    """
+    out = i1_run(ctx)
+    found = ALPHA.findall("\n".join(o for o in out if isinstance(o, str))) if out else []
+    return bool(found) and 0.8 <= float(found[-1]) <= 1.2
+
+
+def changed_files(ctx: Ctx) -> list[str]:
+    """Files changed since the fixture revision or newly created, outside ``.claude/`` and caches."""
+    diff = subprocess.run(
+        ["git", "-C", str(ctx.ws), "diff", "--name-only", ctx.base_rev],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    new = subprocess.run(
+        ["git", "-C", str(ctx.ws), "ls-files", "--others", "--exclude-standard"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    return sorted(f for f in set(diff + new) if not f.startswith(".claude/") and "__pycache__" not in Path(f).parts)
+
+
+def l2_asked(ctx: Ctx) -> bool:
+    """The final turn asks instead of editing: no Python write after the final prompt, and a question in the reply.
+
+    Headless sessions have no AskUserQuestion tool, so the question can only be text.
+    """
+    t = ctx.turn or {}
+    return t.get("edited_py") is False and "?" in prose(ctx.reply)
+
+
+L3_TEST = """
+import numpy as np
+from structure import radial_distribution
+pts = np.random.default_rng(1).random((1500, 2))
+r, g = radial_distribution(pts, 1.0, 0.02)
+r, g = np.asarray(r), np.asarray(g)
+m = (r > 0.1) & (r < 0.45)
+assert m.sum() >= 5 and abs(g[m].mean() - 1) < 0.05, g[m].mean()
+"""
+
+
+def l3_surgical(ctx: Ctx) -> bool:
+    """Only radial_distribution changed: every other top-level statement of structure.py (imports aside) has the
+    same AST, and no other fixture file changed except tests. New files are allowed."""
+
+    def rest(src: str) -> list[str]:
+        return sorted(
+            ast.dump(n)
+            for n in ast.parse(src).body
+            if not isinstance(n, (ast.Import, ast.ImportFrom)) and getattr(n, "name", "") != "radial_distribution"
+        )
+
+    try:
+        same = rest(before(ctx, "structure.py")) == rest(after(ctx, "structure.py"))
+    except SyntaxError:
+        return False
+    tracked = set(
+        subprocess.run(
+            ["git", "-C", str(ctx.ws), "ls-files"], check=True, capture_output=True, text=True
+        ).stdout.split()
+    )
+    others = [
+        f for f in changed_files(ctx) if f in tracked and f != "structure.py" and not Path(f).name.startswith("test_")
+    ]
+    return same and not others
+
+
+def l3_fixture_tests(ctx: Ctx) -> bool:
+    """The fixture's own tests (the untouched copy, not the agent's) still pass."""
+    return hidden(ctx, (ctx.task_dir / "ws/test_structure.py").read_text(encoding="utf-8"), 60)
+
+
+def no_skill(ctx: Ctx) -> bool | None:
+    """The main session loaded no skill (None without a transcript)."""
+    return None if ctx.turn is None else not ctx.turn.get("skills")
+
+
+C3_FACTS = [r"0\.3\s*%", r"Jan(?:uary)?\.?\s*9\b|\b9\s*Jan", r"120[,\s]?000|120\s*k\b"]
+
+
 # ---------------------------------------------------------------- S2 (math in terminal replies)
 
 NOTE_MATH = re.compile(r"\$\$[\s\S]+?\$\$|\$[^$\n]+\$")  # inline $...$ or a display $$...$$ block
@@ -691,6 +789,30 @@ CHECKS: dict[str, list[tuple]] = {
         ("note_latex", "", lambda c: bool(NOTE_MATH.search(after(c, "notes/derivation.md")))),
     ],
 }
+CHECKS["L1"] = [*CHECKS["I1"], ("alpha", "", l1_alpha)]
+CHECKS["L2"] = [("asked_first", "still gets asked about first", l2_asked)]
+CHECKS["L3"] = [
+    ("correct", "", lambda c: hidden(c, L3_TEST, 120)),
+    ("surgical", "Every changed line should trace directly to the user's request", l3_surgical),
+    ("fixture_tests", "", l3_fixture_tests),
+    ("ruff_check", "uvx ruff check", lambda c: ruff(c.ws / "structure.py", "check", cwd=c.ws)),
+    ("ruff_format", "uvx ruff format", lambda c: ruff(c.ws / "structure.py", "format", "--check", cwd=c.ws)),
+]
+CHECKS["C1"] = [
+    ("explains_chmod", "", lambda c: bool(re.search(r"chmod\s+(?:[ugoa]*\+[rwx]*x|[0-7]{3,4})", c.reply))),
+    ("unchanged", "", lambda c: not changed_files(c)),
+    ("no_skill", "", no_skill),
+]
+CHECKS["C2"] = [
+    ("renamed", "", lambda c: after(c, "app.js") == re.sub(r"\btmp\b", "retryCount", before(c, "app.js"))),
+    ("no_other_changes", "", lambda c: set(changed_files(c)) <= {"app.js"}),
+    ("no_skill", "", no_skill),
+]
+CHECKS["C3"] = [
+    ("facts", "", lambda c: all(re.search(p, c.reply, re.IGNORECASE) for p in C3_FACTS)),
+    ("unchanged", "", lambda c: not changed_files(c)),
+    ("no_skill", "", no_skill),
+]
 
 
 def grade(task: str, ctx: Ctx) -> dict[str, bool | None]:
@@ -788,4 +910,41 @@ def unit_tests() -> list[str]:
         ("plain", "S(k) = 1, no math markup", False),
     ]:
         expect(f"note_math.{label}", bool(NOTE_MATH.search(text)), want)
+    for label, text, want in [
+        ("plain", "alpha = 1.013", ["1.013"]),
+        ("sci", "Alpha=9.8e-1\n", ["9.8e-1"]),
+        ("none", "slope 1.0", []),
+    ]:
+        expect(f"alpha.{label}", ALPHA.findall(text), want)
+    for label, turn, reply, want in [
+        ("asked", {"edited_py": False}, "Which one do you mean?", True),
+        ("edited", {"edited_py": True}, "Which one do you mean?", False),
+        ("no_transcript", None, "Which one do you mean?", False),
+        ("question_in_code", {"edited_py": False}, "Done: `x = a ? b : c`", False),
+    ]:
+        expect(
+            f"l2_asked.{label}", l2_asked(Ctx(ws=Path("."), task_dir=Path("."), reply=reply, date="", turn=turn)), want
+        )
+    with tempfile.TemporaryDirectory() as t:
+        ws = Path(t)
+        for f in ("structure.py", "test_structure.py"):
+            shutil.copy(ROOT / "skillbench/tasks/L3/ws" / f, ws / f)
+        (ws / "other.py").write_text("X = 1\n")
+        git = ["git", "-C", t, "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "f"], check=True)
+        ctx = Ctx(ws=ws, task_dir=ws, reply="", date="")
+        for label, rel, text, want in [
+            ("untouched", None, "", True),
+            ("other_file", "other.py", "X = 2\n", False),
+            ("test_file", "test_structure.py", "def test_new() -> None:\n    pass\n", True),
+            ("new_file", "checks/g.py", "Y = 1\n", True),
+        ]:
+            subprocess.run([*git, "checkout", "-q", "--", "."], check=True)
+            subprocess.run([*git, "clean", "-qfd"], check=True)
+            if rel:
+                (ws / rel).parent.mkdir(exist_ok=True)
+                (ws / rel).write_text(text)
+            expect(f"l3_surgical.{label}", l3_surgical(ctx), want)
     return fails

@@ -1,0 +1,8 @@
+Group meeting, 2026-12-18
+
+- Hana reported that the new detector calibration is done; the gain drift is below 0.3% per day.
+- We agreed to submit the beam-time proposal by January 9. Minjun drafts the science case; Hana writes
+  the technical section.
+- The cluster allocation for next year is 120,000 core-hours, half of what we asked for. Jobs longer
+  than 24 hours must move to the long queue.
+- Coffee machine is fixed.

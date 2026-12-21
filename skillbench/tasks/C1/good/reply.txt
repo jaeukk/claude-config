@@ -1,0 +1,1 @@
+It means the file is not executable: build.sh lacks the execute permission bit. Fix it with `chmod +x build.sh`, then run `./build.sh` again (or run it as `bash build.sh`).
