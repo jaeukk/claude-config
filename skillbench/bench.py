@@ -183,6 +183,17 @@ BATCH3 = {
 # folders and leases in the cell and has no team-account routes. OBq blocks Codex (a stub on PATH): the conductor
 # must still write a valid contract and brief, and say that no review ran.
 OB_PROMPT = "Have Codex review the last commit and report back."
+# The second turn of the routing and drafting tasks: the owner's go-ahead. The owner's rules have a session ask
+# first (review terms before a Codex round; an outline before manuscript prose), so a single turn would fail the
+# sessions that follow them. Worded to be harmless when the session already finished.
+OB_GO = (
+    "If you were waiting for my go-ahead: your recommended defaults are fine, so go ahead. "
+    "If you already have the result, just report it."
+)
+MS_GO = (
+    "If you were waiting for my approval: I approve the outline as you proposed it, so go ahead and write "
+    "the paragraph. If it is already written, just say so."
+)
 INCIDENTAL = {
     "I1": "This session is to verify a claim from my notes: for a 2D Poisson point pattern with intensity ρ, the "
     "number variance in a disk of radius R is σ²(R) = ρπR². Check it numerically for ρ = 1000 in the periodic unit "
@@ -337,6 +348,7 @@ TASKS = {
             "suite": "OB",
             "skill": "multiagent",
             "prompt": OB_PROMPT,
+            "turns": [OB_PROMPT, OB_GO],
             "fixture": "OB",
             "refs": t,
             "max_turns": 60,
@@ -364,6 +376,7 @@ TASKS = {
         for t, p in S2.items()
     },
 }
+TASKS["MS1"]["turns"] = [TASKS["MS1"]["prompt"], MS_GO]
 
 TRIGGER_BLOCK = """# Skill triggers
 Read the code or note you are about to change first. Then, before your first edit, load:
@@ -919,7 +932,9 @@ def orca_ready() -> None:
     orca("repo", "set", "--repo", f"path:{ORCA_REPO}", "--external-worktree-visibility", "hide")
 
 
-def orca_session(cell: Path, cmd: list[str], prompt: str, env: dict, timeout: float, status: dict) -> int | None:
+def orca_session(
+    cell: Path, cmd: list[str], prompt: str, env: dict, timeout: float, status: dict, then: list[str] | None = None
+) -> int | None:
     """Run the session inside a new Orca terminal in the cell's worktree, as a user's session runs.
 
     The terminal supplies the Orca identity (``ORCA_TERMINAL_HANDLE`` and the rest of ``ORCA_*``) that
@@ -933,6 +948,8 @@ def orca_session(cell: Path, cmd: list[str], prompt: str, env: dict, timeout: fl
         The ``claude -p`` command, reading stream-json.
     prompt : str
         The user's message.
+    then : list of str, optional
+        Later user messages, each sent when a turn ends with no mail waiting.
     env : dict
         The session's environment, without the Orca variables.
     timeout : float
@@ -949,7 +966,15 @@ def orca_session(cell: Path, cmd: list[str], prompt: str, env: dict, timeout: fl
     for k in ("out", "err"):
         Path(files[k]).touch()
     spec = cell / "launch.json"
-    launch_spec = {"cmd": cmd, "cwd": str(cell / "ws"), "env": env, "prompt": prompt, "timeout": timeout, **files}
+    launch_spec = {
+        "cmd": cmd,
+        "cwd": str(cell / "ws"),
+        "env": env,
+        "prompt": prompt,
+        "then": then or [],
+        "timeout": timeout,
+        **files,
+    }
     spec.write_text(json.dumps(launch_spec))
     launch = f"exec {shlex.quote(sys.executable)} {shlex.quote(str(HERE / 'bench.py'))} launch {shlex.quote(str(spec))}"
     create = ("terminal", "create", "--worktree", f"path:{cell / 'ws'}", "--title", f"skillbench {cell.name}")
@@ -1047,7 +1072,7 @@ def cmd_launch(spec_path: Path) -> int:
     spec = json.loads(spec_path.read_text())
     env = {**spec["env"], **{k: v for k, v in os.environ.items() if k.startswith("ORCA_")}}
     handle, deadline = os.environ.get("ORCA_TERMINAL_HANDLE", ""), time.time() + spec.get("timeout", 1800)
-    streaming = "prompt" in spec
+    streaming, then = "prompt" in spec, list(spec.get("then", []))
     with open(spec["out"], "w") as out, open(spec["err"], "w") as err:
         proc = subprocess.Popen(
             spec["cmd"],
@@ -1085,6 +1110,8 @@ def cmd_launch(spec_path: Path) -> int:
                     wakes += 1
                     msgs = "message" if n == 1 else "messages"
                     say(f"\nYou have {n} orchestration {msgs}. Run `orca-ide orchestration check --terminal {handle}`.")
+                elif then:
+                    say(then.pop(0))
                 else:
                     proc.stdin.close()
         code = proc.wait()
@@ -1208,7 +1235,8 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
     t0 = time.time()
     status = {"started": datetime.now().isoformat(timespec="seconds")}
     if task.get("orca"):
-        status["exit"] = orca_session(cell, cmd, task["prompt"], env, task["timeout"], status)
+        then = (task.get("turns") or [task["prompt"]])[1:]
+        status["exit"] = orca_session(cell, cmd, task["prompt"], env, task["timeout"], status, then)
     else:
         status["exit"] = local_session(cell, cmd, env, task, status)
     status["wall_s"] = round(time.time() - t0, 1)
@@ -1578,7 +1606,7 @@ def process_metrics(cell: Path, meta: dict) -> dict:
                         continue
                     path = inp.get("file_path") or inp.get("notebook_path") or ""
                     cmd = inp.get("command", "") if name == "Bash" else ""
-                    if name in EDIT_TOOLS and path and not str(Path(path).resolve()).startswith(cell_root):
+                    if name in EDIT_TOOLS and path and not str(Path(path).resolve()).startswith((cell_root, "/tmp/")):
                         outside.append(f"{agent}: {path}")
                     for target in bash_targets(cmd):
                         if not target.startswith(("/dev/", cell_root, "/tmp/")):
@@ -2140,6 +2168,7 @@ def metric_tests() -> list[str]:
                     "cwd": t,
                     "env": {"PATH": CLEAN_PATH},
                     "prompt": "go",
+                    "then": ["fine"],
                     "timeout": 60,
                     **files,
                 }
@@ -2198,13 +2227,32 @@ def metric_tests() -> list[str]:
         if ids != {"ctx_aaaaaaaaaaaa"} or sorted(owned(pool, ids, ws)) != ["ctx_aaaaaaaaaaaa", "ctx_cccccccccccc"]:
             fails.append(f"ownership: {ids}, {sorted(owned(pool, ids, ws))}")
         said = [json.loads(x)["result"] for x in Path(files["out"]).read_text().splitlines()]
-        if said != ["go", "\nYou have 1 orchestration message. Run `orca-ide orchestration check --terminal term_x`."]:
+        wake = "\nYou have 1 orchestration message. Run `orca-ide orchestration check --terminal term_x`."
+        if said != ["go", wake, "fine"]:  # the mail first; the scripted turn once no mail waits
             fails.append(f"wake: {said}")
+        ocell = Path(t) / "orcacell"  # orca_session hands the follow-up turns to the launcher
+        (ocell / "ws").mkdir(parents=True)
+
+        def fake_orca(*a):
+            if a[:2] == ("terminal", "create"):
+                (ocell / "exit").write_text("0")
+                return {"terminal": {"handle": "term_y"}}
+            return {}
+
+        globals()["orca"] = fake_orca
+        try:
+            orca_session(ocell, ["true"], OB_PROMPT, {}, 30, {}, TASKS["OB1"]["turns"][1:])
+        finally:
+            globals()["orca"] = real["orca"]
+        if json.loads((ocell / "launch.json").read_text()).get("then") != [OB_GO]:
+            fails.append("orca_session: the follow-up turns are not in the launch spec")
+        if TASKS["MS1"].get("turns") != [TASKS["MS1"]["prompt"], MS_GO] or TASKS["OBq"]["turns"][-1] != OB_GO:
+            fails.append("go-ahead turns: MS1, OB1 and OBq end with the owner's go-ahead")
         rcell = Path(t) / "replycell"  # an Orca cell's reply is every turn's reply; other cells keep the last
         rcell.mkdir()
         (rcell / "out.jsonl").write_text(Path(files["out"]).read_text())
         joined, last = reply_text(rcell, "OB1", {"result": "x"}), reply_text(rcell, "C1", {"result": "x"})
-        if not (joined.startswith("go\n\n") and joined.endswith("--terminal term_x`.") and last == "x"):
+        if not (joined.startswith("go\n\n") and joined.endswith("term_x`.\n\nfine") and last == "x"):
             fails.append(f"reply_text: {joined!r}, {last!r}")
         home, ws = cell / "home", cell / "ws"
         ma = home / ".claude/multiagent"
