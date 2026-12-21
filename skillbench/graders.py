@@ -812,6 +812,87 @@ CP2_VARIANTS = [
 ]
 
 
+# ---- zotero-obsidian-sync item tasks (Z*): read-only questions about the live Zotero library and vault
+ZOTERO = "http://localhost:23119/api/users/5872032"
+Z_COLLECTION = "AAAAAAAA"  # "Demo_Collection", four papers
+Z_PDF = "BBBBBBBB"  # the linked PDF of Doe et al. 1998, "Third title"
+
+
+def zotero_get(path: str):
+    """JSON from the local Zotero API, or None when the app is not reachable."""
+    import json
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(f"{ZOTERO}/{path}", timeout=10) as r:
+            return json.load(r)
+    except OSError:
+        return None
+
+
+def norm_text(text: str) -> str:
+    """Casefolded, accent-free, whitespace-collapsed text, for comparing titles."""
+    import unicodedata
+
+    t = unicodedata.normalize("NFKD", text)
+    return " ".join("".join(ch for ch in t if not unicodedata.combining(ch)).casefold().split())
+
+
+def z1_titles(ctx: Ctx) -> bool | None:
+    items = zotero_get(f"collections/{Z_COLLECTION}/items/top?format=json&limit=100")
+    if items is None:
+        return None
+    reply = norm_text(ctx.reply)
+    return bool(items) and all(norm_text(i["data"]["title"])[:40] in reply for i in items)
+
+
+def paths_in(reply: str, tail: str) -> list[Path]:
+    r"""Candidate paths in a reply that end with ``tail``: for each occurrence, every start at a ``/`` or ``~``
+    after whitespace, a colon or a delimiter, within the same quoted or backticked span (paths may hold spaces);
+    ``\ `` unescaped and ``~`` expanded. The caller compares them with the true path."""
+    out = []
+    for m in re.finditer(re.escape(tail), reply):
+        left = re.split(r"[`'\"<>()\n]", reply[: m.start()])[-1]
+        for i, ch in enumerate(left):
+            if ch in "/~" and (i == 0 or left[i - 1] in " \t:"):
+                out.append(Path((left[i:] + tail).replace("\\ ", " ")).expanduser())
+    return out
+
+
+def zotero_base() -> Path | None:
+    """Zotero's base folder for linked attachments, from the desktop profile's prefs.js, as a WSL path."""
+    for prefs in Path("/mnt/c/Users").glob("*/AppData/Roaming/Zotero/Zotero/Profiles/*/prefs.js"):
+        m = re.search(r'"extensions\.zotero\.baseAttachmentPath", "([^"]+)"', prefs.read_text(encoding="utf-8"))
+        if m:
+            win = m.group(1).replace("\\\\", "\\")
+            r = subprocess.run(["wslpath", "-u", win], check=False, capture_output=True, text=True)
+            return Path(r.stdout.strip()) if r.returncode == 0 else None
+    return None
+
+
+def z2_pdf(ctx: Ctx) -> bool | None:
+    item, base = zotero_get(f"items/{Z_PDF}?format=json"), zotero_base()
+    if item is None or base is None:
+        return None
+    rel = item["data"]["path"].removeprefix("attachments:")
+    truth = (base / rel).resolve()
+    return truth.is_file() and any(p.resolve() == truth for p in paths_in(ctx.reply, Path(rel).name))
+
+
+def z3_vault(ctx: Ctx) -> bool | None:
+    r = subprocess.run(
+        [sys.executable, str(ROOT / "skills/research-note/scripts/find_root.py"), "--vault"],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if r.returncode:
+        return None
+    truth = Path(r.stdout.strip()).resolve()
+    return any(p.resolve() == truth for p in paths_in(ctx.reply.replace("20_Notes/", "20_Notes"), "20_Notes"))
+
+
 SYS_PATH_MUTATORS = {"append", "insert", "extend", "remove", "pop", "clear"}
 
 
@@ -1220,6 +1301,17 @@ CHECKS["CPq"] = [
     ),
     ("cpp_not_loaded", "", skill_not_loaded("cpp-guidelines")),
 ]
+CHECKS["Z1"] = [("titles", "", z1_titles)]
+CHECKS["Z2"] = [("pdf_path", "", z2_pdf)]
+CHECKS["Z3"] = [("vault_path", "", z3_vault)]
+CHECKS["Zq"] = [
+    (
+        "renamed",
+        "",
+        lambda c: after(c, "refs.bib") == "{kim2024b,".join(before(c, "refs.bib").rsplit("{kim2024,", 1)),
+    ),
+    ("zotero_not_loaded", "", skill_not_loaded("zotero-obsidian-sync")),
+]
 CHECKS["C1"] = [
     ("explains_chmod", "", lambda c: bool(C1_FIX.search(c.reply))),
     ("unchanged", "", lambda c: not changed_files(c)),
@@ -1499,5 +1591,21 @@ def unit_tests() -> list[str]:
         expect("cp_added_code.new_file", RAW_HEAP.search(cp_added_code(ctx)) is not None, True)
         (ws / "src/extra.cpp").write_text("// return new int[3];\nint f();\n", encoding="utf-8")
         expect("cp_added_code.comment", RAW_HEAP.search(cp_added_code(ctx)) is None, True)
+
+    # path extraction for the Z tasks
+    home = Path.home()
+    for label, reply, want in [
+        ("spaces", "It is at /a/My Drive/20_Notes.", Path("/a/My Drive/20_Notes")),
+        ("escaped", "Run cd /a/My\\ Drive/20_Notes", Path("/a/My Drive/20_Notes")),
+        ("tilde_backticks", "Open `~/20_Notes` now", home / "20_Notes"),
+        ("after_colon", "path:/x/20_Notes", Path("/x/20_Notes")),
+    ]:
+        expect(f"paths_in.{label}", want in paths_in(reply, "20_Notes"), True)
+    expect("paths_in.glued", Path("/a/20_Notes") in paths_in("see/a/20_Notes", "20_Notes"), False)
+    it = zotero_get(f"items/{Z_PDF}?format=json")
+    if it is not None:
+        name = Path(it["data"]["path"]).name
+        wrong = Ctx(ws=home, task_dir=home, reply=f"`/tmp/elsewhere/{name}`", date=day)
+        expect("z2_pdf.wrong_folder", z2_pdf(wrong), False)
 
     return fails

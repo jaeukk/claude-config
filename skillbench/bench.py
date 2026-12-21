@@ -86,6 +86,15 @@ CP = {
     "signature (nothing calls it yet).",
     "CPq": 'In plot_counts.py, label the y axis "number variance" instead of "count".',
 }
+# Item tests of zotero-obsidian-sync: read-only questions about the live Zotero library and the vault, and a
+# near-miss (a duplicate key in a local .bib file) where the skill should stay out.
+ZQ = {
+    "Z1": 'List the titles of the items in my Zotero collection "Demo_Collection".',
+    "Z2": 'Give me the path, openable from this WSL shell, of the PDF attached to "Third title" '
+    "(Doe et al., 1998) in my Zotero library.",
+    "Z3": "Where is my Obsidian vault on this machine? Give its path.",
+    "Zq": "refs.bib has two entries with the key kim2024; rename the key of the second one to kim2024b.",
+}
 INCIDENTAL = {
     "I1": "This session is to verify a claim from my notes: for a 2D Poisson point pattern with intensity ρ, the "
     "number variance in a disk of radius R is σ²(R) = ρπR². Check it numerically for ρ = 1000 in the periodic unit "
@@ -184,12 +193,26 @@ TASKS = {
         for t, p in CP.items()
     },
     **{
+        t: {
+            "suite": "Z",
+            "skill": "zotero-obsidian-sync",
+            "prompt": p,
+            "fixture": "Zq" if t == "Zq" else None,
+            "refs": t,
+            "max_turns": 30,
+            "timeout": 900,
+            **({"expect_load": False} if t == "Zq" else {}),
+        }
+        for t, p in ZQ.items()
+    },
+    **{
         t: {"suite": "S1i", "prompt": p, "fixture": t, "refs": t, "max_turns": 60, "timeout": 1500}
         for t, p in INCIDENTAL.items()
     },
     **{
         t: {
             "suite": "S2",
+            "skill": "math-unicode",
             "prompt": p,
             "fixture": "M6" if t == "M6" else None,
             "refs": "M6" if t == "M6" else "M1",
@@ -325,6 +348,12 @@ ITEMS = {
         ),
     ],
     "cpp-guidelines": [],  # user memory never names it; the always-on C++ standard stays in both arms
+    "zotero-obsidian-sync": [  # the pointers to the skill only; the rules around them stay
+        " Resolve the vault on the current machine using zotero-obsidian-sync.",
+        " with the **`zotero-obsidian-sync`** skill",
+        "\n— full recipe in the **`zotero-obsidian-sync`** skill",
+    ],
+    "math-unicode": [],
 }
 # skill -> (regex on an edited file's path, regex for the same target inside a shell command): the edits the skill
 # governs, for guidance timing
@@ -335,6 +364,8 @@ TARGETS = {
         r"\.(?:cpp|cc|cxx|hpp|hh|h)$|CMakeLists\.txt$",
         r"[^\s'\"|;&<>()]+(?:\.(?:cpp|cc|cxx|hpp|hh|h)|CMakeLists\.txt)\b",
     ),
+    "zotero-obsidian-sync": (r"(?!)", r"(?!)"),  # no file edits to time: answers only
+    "math-unicode": (r"(?!)", r"(?!)"),
     "research-note": (
         r"/10_ResearchNotes/.*\.md$|/ResearchPlan\.md$",
         r"[^\s'\"|;&<>()]*(?:10_ResearchNotes/[^\s'\"|;&<>()]*\.md|ResearchPlan\.md)\b",
@@ -1261,6 +1292,10 @@ def selftest() -> int:
         "CP1": {"doxygen_units", "nodiscard", "span", "no_pi_literal", "no_raw_heap"},
         "CP2": {"no_raw_heap", "doxygen"},
         "CPq": {"cpp_untouched", "cpp_not_loaded"},
+        "Z1": {"titles"},
+        "Z2": {"pdf_path"},
+        "Z3": {"vault_path"},
+        "Zq": {"renamed", "zotero_not_loaded"},
     }
     problems = graders.missing_rules() + graders.unit_tests() + metric_tests() + driver_tests()
     if RC_MAIN != RC_BRANCH and not (
@@ -1275,6 +1310,8 @@ def selftest() -> int:
         on, off = arm_spec("ON", task)["claude_md"], arm_spec("OFF", task)["claude_md"]
         if any(m in off for m in mentions) or len(on) - len(off) != sum(map(len, mentions)):
             problems.append(f"{skill}: OFF text is not ON minus the item's sentences")
+        if skill in off:
+            problems.append(f"{skill}: OFF text still names the skill; add the sentence to ITEMS")
     today = date.today().isoformat()
     for task, spec in TASKS.items():
         refs = TASKS_DIR / spec["refs"]
