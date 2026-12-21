@@ -126,3 +126,8 @@ and offer to pin the answer in `~/.claude/zotero-obsidian.local`; never pick one
 Zotero returns Windows paths for PDFs and attachments. Convert them with `wslpath -u
 'C:\Users\Foo\paper.pdf'` (gives `/mnt/c/Users/Foo/paper.pdf`). By hand: `<DRIVE>:\a\b` is
 `/mnt/<drive letter, lowercase>/a/b`.
+
+A linked file's path can come as `attachments:<relative path>`. It is relative to Zotero's
+linked-attachment base folder, the `extensions.zotero.baseAttachmentPath` value in the profile's
+`prefs.js` (`/mnt/c/Users/*/AppData/Roaming/Zotero/Zotero/Profiles/*/prefs.js`, backslashes
+escaped). Join the two, then convert the result with `wslpath -u`.
