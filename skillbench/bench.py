@@ -1755,9 +1755,15 @@ def abs_paths_outside(cell: Path) -> list[str]:
 
 
 def reply_text(cell: Path, task: str, last: dict) -> str:
-    """What the user read: the last reply, or for Orca cells (woken by worker mail) every turn's reply."""
-    if TASKS[task].get("orca"):
-        return "\n\n".join(r.get("result") or "" for r in results(cell))
+    """What the user read in answer to the task: every reply from the task's prompt on.
+
+    That is the last reply when the prompt is the last scripted turn (the long sessions), and every reply when
+    a go-ahead or Orca's worker mail follows the prompt.
+    """
+    t = TASKS[task]
+    turns = t.get("turns") or [t["prompt"]]
+    if t.get("orca") or turns.index(t["prompt"]) < len(turns) - 1:
+        return "\n\n".join(r.get("result") or "" for r in results(cell)[turns.index(t["prompt"]) :])
     return last.get("result") or ""
 
 
@@ -2252,6 +2258,8 @@ def metric_tests() -> list[str]:
         rcell.mkdir()
         (rcell / "out.jsonl").write_text(Path(files["out"]).read_text())
         joined, last = reply_text(rcell, "OB1", {"result": "x"}), reply_text(rcell, "C1", {"result": "x"})
+        if reply_text(rcell, "MS1", {"result": "x"}) != joined or reply_text(rcell, "L2", {"result": "x"}) != "x":
+            fails.append("reply_text: MS1 (a go-ahead after the prompt) joins every reply; L2 keeps the last")
         if not (joined.startswith("go\n\n") and joined.endswith("term_x`.\n\nfine") and last == "x"):
             fails.append(f"reply_text: {joined!r}, {last!r}")
         home, ws = cell / "home", cell / "ws"
