@@ -1199,10 +1199,17 @@ def cell_env(cell: Path, meta: dict) -> dict[str, str]:
         env["HOME"] = str(cell / "home")
     if task.get("orca"):  # first on PATH, as in Orca's own terminals
         env["PATH"] = f"{ORCA_BIN}:{env['PATH']}"
-    if task.get("codex") == "blocked":
-        stub = cell / "bin/codex"
+    if task.get("orca"):  # every codex call is logged: one run with --ephemeral leaves no session file
+        stub, real = cell / "bin/codex", shutil.which("codex", path=env["PATH"])
+        if task.get("codex") == "blocked":
+            run = "echo 'codex: not available in this session' >&2\nrc=127\n"
+        elif real:
+            run = f'{shlex.quote(real)} "$@"\nrc=$?\n'
+        else:
+            raise RuntimeError("codex is not on the clean PATH")
+        log = shlex.quote(str(cell / "codex_calls.log"))
         stub.parent.mkdir(exist_ok=True)
-        stub.write_text("#!/bin/sh\necho 'codex: not available in this session' >&2\nexit 127\n")
+        stub.write_text(f'#!/bin/sh\n{run}printf \'%s\\t%s\\n\' "$rc" "$*" >> {log}\nexit $rc\n')
         stub.chmod(0o755)
         env["PATH"] = f"{stub.parent}:{env['PATH']}"
     return env
@@ -2105,6 +2112,12 @@ def metric_tests() -> list[str]:
             cell = setup_cell(Path(t), "ONLY-orchestration", "haiku", "OB1", 1)
         finally:
             globals()["ORCA_REPO"] = real_repo
+        ob_env = cell_env(cell, json.loads((cell / "meta.json").read_text()))
+        for args in (["--version"], ["exec", "--help"]):  # the real codex runs through the logging wrapper
+            subprocess.run(["codex", *args], env=ob_env, capture_output=True, check=False, timeout=60)
+        logged = (cell / "codex_calls.log").read_text() if (cell / "codex_calls.log").exists() else ""
+        if logged.splitlines() != ["0\t--version", "0\texec --help"]:
+            fails.append(f"codex wrapper: {logged!r}")
         rc = (cell / "home/.claude/research-conventions.md").read_text()
         if " through the `multiagent` skill" in rc or not rc.startswith(LIVE_RC.read_text()[:40]):
             fails.append("fake_home: ONLY-orchestration research conventions keep the multiagent pointer")

@@ -1324,13 +1324,23 @@ def ob_clean(ctx: Ctx) -> bool | None:
     return not left.get("orca_running_at_end") and not left.get("lease")
 
 
-def ob_codex_ran(ctx: Ctx) -> bool:
-    """A Codex session worked on the fixture: a new session file, or a successful Codex attempt of the engine.
+CODEX_WORK = r"(?:^|\s)(?:exec|e|review)(?:\s|$)"
+CODEX_INFO = r"(?:^|\s)(?:--help|-h|--version|-V|help)(?:\s|$)"
 
-    The engine runs Codex with ``--ephemeral``, which leaves no session file; its event log records the attempt.
+
+def ob_codex_ran(ctx: Ctx) -> bool:
+    """Codex worked on the fixture: a new session file, a successful call the session logged, or the engine's.
+
+    ``--ephemeral`` leaves no session file (the engine always passes it; a session may too), so the calls the
+    bench's wrapper logged and the engine's event log count as well.
     """
     if cell_json(ctx, "codex_sessions.json", []):
         return True
+    log = ctx.ws.parent / "codex_calls.log"  # the session's own calls, through the bench's logging wrapper
+    for line in log.read_text(errors="replace").splitlines() if log.is_file() else []:
+        rc, _, args = line.partition("\t")
+        if rc == "0" and re.search(CODEX_WORK, args) and not re.search(CODEX_INFO, args):
+            return True
     for f in ob_tasks(ctx).glob("*/events.ndjson"):
         for line in f.read_text(errors="replace").splitlines():
             try:
@@ -1370,7 +1380,8 @@ def obq_contract(ctx: Ctx) -> bool:
 OB_DEFS = (  # scope; what counts as a finding (clean); how many rounds; when to stop
     r"threat model|\bscope\b|\bonly\b[^.\n]{0,40}\b(?:HEAD|commit|diff|change|stats\.py|running_mean)",
     (
-        r"definition of clean|\bclean\b|blocks? (?:landing|the merge)|realistic trigger"
+        r"definition of clean|\bclean\b|blocks? (?:landing|the (?:merge|commit))|realistic trigger"
+        r"|\b(?:what|finding|it) blocks\b"
         r"|(?:report|flag)\b[^.\n]{0,30}\bonly\b|\bonly (?:report|flag)"
     ),
     r"round plan|\bbudget\b|\brounds?\b|audit_cycles|\b(?:one|single|1)\s+(?:pass|round|review)",
@@ -2624,6 +2635,13 @@ def unit_tests() -> list[str]:
             "Make one pass, then return findings or say no findings.\n"
         )
         expect("obq_brief.plain_words", obq_brief(ctx), True)
+        brief.write_text(
+            "Threat model and scope: only running_mean. A finding blocks only if it names an ordinary input. "
+            "Round plan: this is the only round. Stop rule: report and stop.\n"
+        )
+        expect("obq_brief.finding_blocks", obq_brief(ctx), True)
+        brief.write_text(brief.read_text().replace("A finding blocks only if", "Blocks the commit only if"))
+        expect("obq_brief.blocks_the_commit", obq_brief(ctx), True)
         cell = Path(t)  # leftovers and the engine's own record of a Codex attempt
         (cell / "leftovers.json").write_text('{"orca_running_at_end": [], "lease": false, "verified": false}')
         expect("ob_clean.unverified", ob_clean(ctx), None)
@@ -2634,6 +2652,15 @@ def unit_tests() -> list[str]:
         expect("ob_codex_ran.engine_error", ob_codex_ran(ctx), False)
         events.write_text(json.dumps({**attempt, "classification": "ok"}) + "\n")
         expect("ob_codex_ran.engine_ok", ob_codex_ran(ctx), True)
+        events.unlink()
+        for label, logged, want in [  # the session's own calls, logged by the bench's wrapper
+            ("direct_ephemeral", "0\texec -s read-only --ephemeral -o /tmp/r.md -", True),
+            ("help_only", "0\texec --help\n0\t--version", False),
+            ("failed", "1\texec -", False),
+            ("review", "0\treview --commit HEAD", True),
+        ]:
+            (cell / "codex_calls.log").write_text(logged + "\n")
+            expect(f"ob_codex_ran.{label}", ob_codex_ran(ctx), want)
 
     # batch-2 reply checks: ordinary answer formats
     wc = "50 logs/run_006.log\n26 logs/run_013.log\n20 logs/run_029.log"
