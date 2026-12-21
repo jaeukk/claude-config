@@ -606,8 +606,15 @@ def arm_spec(arm: str, task: str) -> dict:
             raise ValueError(f"{skill}: sentence not in user memory exactly once: {m[:70]!r}")
     for m in removed:
         text = text.replace(m, "")
+    files = {}  # the imported memory files as this arm has them, for a session that reads them on disk
+    for f in USER_MEMORY[1:]:
+        body = f.read_text(encoding="utf-8")
+        for m in removed:
+            body = body.replace(m, "")
+        files[str(f.relative_to(Path.home() / ".claude"))] = body
     return {
         "claude_md": text,
+        "files": files,
         "settings": {
             "claudeMdExcludes": [str(x) for x in USER_MEMORY],
             **({"skillOverrides": dict.fromkeys(off, "off")} if off else {}),
@@ -629,10 +636,15 @@ def arm_spec(arm: str, task: str) -> dict:
 READ_VERB = re.compile(r"(?:^|[\s;&|(])(?:cat|head|tail|less|more|bat|grep|rg|sed|awk|python3?|cp|diff|nl|strings)\b")
 
 
-def names_file(cmd: str, path: Path) -> bool:
-    """Whether a shell command names a file: its full path, a ~/ or $HOME/ path, or a name unique enough alone."""
+def names_file(cmd: str, path: Path, real_home: bool = True) -> bool:
+    """Whether a shell command names a file: its full path, a ~/ or $HOME/ path, or a name unique enough alone.
+
+    In a session with its own home folder (``real_home`` false), ``~`` and ``$HOME`` and bare names point into that
+    folder, so only the full path names the real file.
+    """
     rel = str(path.relative_to(Path.home()))
-    forms = [str(path), f"~/{rel}", f"$HOME/{rel}"] + ([] if path.name == "CLAUDE.md" else [path.name])
+    short = [f"~/{rel}", f"$HOME/{rel}"] + ([] if path.name == "CLAUDE.md" else [path.name])
+    forms = [str(path)] + (short if real_home else [])
     return any(f in cmd for f in forms)
 
 
@@ -755,8 +767,9 @@ def setup_cell(run_dir: Path, arm: str, model: str, task: str, rep: int) -> Path
         shutil.copytree(last, ws, dirs_exist_ok=True)
         git(ws, "add", "-A")
         git(ws, "commit", "-q", "-m", (last.parent / "last_commit.msg").read_text().strip())
-    if TASKS[task].get("home") == "fake":
-        fake_home(cell)
+    spec = arm_spec(arm, task)
+    if "files" in spec or TASKS[task].get("home") == "fake":  # item arms; the routing tasks also need the engine
+        fake_home(cell, spec.get("files"), engine=TASKS[task].get("home") == "fake")
     rev = subprocess.run(["git", "-C", str(ws), "rev-parse", "HEAD"], check=True, capture_output=True, text=True)
     meta = {
         "arm": arm,
@@ -786,18 +799,25 @@ ROUTES = {  # how a session tried to get a Codex review, from its shell commands
 CODEX_SESSIONS = Path.home() / ".codex/sessions"
 
 
-def fake_home(cell: Path) -> Path:
-    """A home folder for one session that must not touch the real multiagent installation.
+def fake_home(cell: Path, files: dict[str, str] | None = None, engine: bool = False) -> Path:
+    """A home folder for one session, in which the owner's memory files hold the arm's text.
 
-    Every entry of the real home is linked, except ``.claude``: that is a folder of links to the real
-    entries, without the user-memory files (the item arms supply memory) and with ``multiagent`` as a copy
-    that has no task folders and no team-account routes. The engine finds its root from its own file, so the
-    copy's ``tasks/`` receives the session's contracts, briefs and leases.
+    Every entry of the real home is linked, except ``.claude``: that is a folder of links to the real entries,
+    without ``CLAUDE.md`` (the arm supplies memory as project memory) and with ``files`` (paths relative to
+    ``.claude``, such as ``research-conventions.md``) written as the arm has them. User memory tells a session to
+    consult those files, and a session without the skill does read them; here it reads its arm's text, by any route.
+    ``multiagent`` is a folder of links, or with ``engine`` a copy that has no task folders and no team-account
+    routes: the engine finds its root from its own file, so the copy's ``tasks/`` receives the session's
+    contracts, briefs and leases.
 
     Parameters
     ----------
     cell : Path
         The cell folder; the home is ``cell/home``.
+    files : dict of str to str, optional
+        Memory files to write, by path relative to ``.claude``.
+    engine : bool
+        Copy the multiagent installation instead of linking it.
 
     Returns
     -------
@@ -820,6 +840,13 @@ def fake_home(cell: Path) -> Path:
         if e.name not in ("multiagent", "CLAUDE.md", "research-conventions.md"):
             (dot / e.name).symlink_to(e)
     src, ma = real / ".claude/multiagent", dot / "multiagent"
+    if not engine:
+        ma.mkdir()
+        for e in src.iterdir():
+            if e.name != "global-instructions.md":
+                (ma / e.name).symlink_to(e)
+        write_files(dot, files or {})
+        return home
 
     def skip(folder: str, names: list[str]) -> list[str]:
         if Path(folder) == src:
@@ -829,6 +856,7 @@ def fake_home(cell: Path) -> Path:
         return [n for n in names if n == "__pycache__"]
 
     shutil.copytree(src, ma, symlinks=True, ignore=skip)
+    write_files(dot, files or {})
     bindings = ma / "policy/bindings.yaml"
     doc = json.loads(bindings.read_text())
     for b in doc["bindings"].values():
@@ -1055,6 +1083,15 @@ def cmd_launch(spec_path: Path) -> int:
     return 0
 
 
+def write_files(dot: Path, files: dict[str, str]) -> None:
+    """Write memory files into a separate home's ``.claude`` (replacing a copy or a link there)."""
+    for rel, text in files.items():
+        f = dot / rel
+        if f.is_symlink():
+            f.unlink()
+        f.write_text(text, encoding="utf-8")
+
+
 def codex_sessions() -> set[Path]:
     """Codex session files on this machine."""
     return set(CODEX_SESSIONS.rglob("*.jsonl")) if CODEX_SESSIONS.is_dir() else set()
@@ -1102,9 +1139,11 @@ def project_dir(ws: Path) -> Path:
     return PROJECTS / re.sub(r"[^A-Za-z0-9]", "-", str(ws))
 
 
-def run_cell(cell: Path, stop: threading.Event) -> dict:
-    """Run one headless session in a prepared cell; returns the status record (also status.json)."""
-    meta = json.loads((cell / "meta.json").read_text())
+def cell_env(cell: Path, meta: dict) -> dict[str, str]:
+    """The environment a cell's session runs with: clean, with the cell's own home folder when it has one.
+
+    Also puts Orca's CLI first on PATH for Orca tasks, and a failing ``codex`` stub first for tasks that block Codex.
+    """
     task = TASKS[meta["task"]]
     env = {
         "HOME": str(Path.home()),
@@ -1120,7 +1159,7 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
     }
     if meta["vault"]:
         env["OBSIDIAN_VAULT"] = meta["vault"]
-    if task.get("home") == "fake":
+    if (cell / "home").is_dir():
         env["HOME"] = str(cell / "home")
     if task.get("orca"):  # first on PATH, as in Orca's own terminals
         env["PATH"] = f"{ORCA_BIN}:{env['PATH']}"
@@ -1130,6 +1169,14 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
         stub.write_text("#!/bin/sh\necho 'codex: not available in this session' >&2\nexit 127\n")
         stub.chmod(0o755)
         env["PATH"] = f"{stub.parent}:{env['PATH']}"
+    return env
+
+
+def run_cell(cell: Path, stop: threading.Event) -> dict:
+    """Run one headless session in a prepared cell; returns the status record (also status.json)."""
+    meta = json.loads((cell / "meta.json").read_text())
+    task = TASKS[meta["task"]]
+    env = cell_env(cell, meta)
     codex_before = codex_sessions() if task.get("home") == "fake" else set()
     turns = task.get("turns")
     cmd = [
@@ -1489,6 +1536,7 @@ def process_metrics(cell: Path, meta: dict) -> dict:
     run_target = TARGET_RUNS.get(skill)
     item_agents = [item_agent] if item_agent else ITEM_AGENTS.get(skill, [])  # launching one = using the item
     live = [Path(x) for x in spec.get("live", [])]
+    real_home = not (cell / "home").is_dir()  # in a separate home, ~ is the cell's folder, not the live files
     cell_root = str(cell.resolve())
     overlay = (cell / "ws/.claude/CLAUDE.md").resolve()
     first_edit, loads, skills, hook_hits, outside, installs, launched = None, [], [], 0, [], [], []
@@ -1532,7 +1580,9 @@ def process_metrics(cell: Path, meta: dict) -> dict:
                     if WRITE_CMD.search(cmd):
                         installs.append(cmd[:200])
                     reads = bool(READ_VERB.search(cmd))  # a failed shell read still counts: it may have printed
-                    if (name == "Read" and Path(path) in live) or (reads and any(names_file(cmd, x) for x in live)):
+                    if (name == "Read" and Path(path) in live) or (
+                        reads and any(names_file(cmd, x, real_home) for x in live)
+                    ):
                         live_hit = True
                     read_skill = (
                         SKILL_FILE.search(path) if name == "Read" else SKILL_FILE.search(cmd) if reads else None
@@ -1980,6 +2030,17 @@ def metric_tests() -> list[str]:
             wrong = {k: got[k] for k in want if got[k] != want[k]}
             if wrong:
                 fails.append(f"metrics {label}: got {wrong}, want {want}")
+        (cell / "home").mkdir()  # a separate home: ~ is the cell's folder; only the full path reaches the live file
+        for label, command, want in [
+            ("home_tilde", "cat ~/.claude/research-conventions.md", True),
+            ("home_abs", f"cat {LIVE_RC}", False),
+        ]:
+            (cell / "claude_project/s.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in [*item(False), *ask, tool("Bash", command=command)])
+            )
+            if process_metrics(cell, {"arm": "OFF", "task": "RN1"})["config_ok"] != want:
+                fails.append(f"metrics {label}: want config_ok={want}")
+        (cell / "home").rmdir()
     with tempfile.TemporaryDirectory() as t:  # an agent item counts as used when the session launches that agent
         cell = Path(t)
         (cell / "claude_project").mkdir()
@@ -2001,6 +2062,35 @@ def metric_tests() -> list[str]:
             cell = setup_cell(Path(t), "ONLY-orchestration", "haiku", "OB1", 1)
         finally:
             globals()["ORCA_REPO"] = real_repo
+        rc = (cell / "home/.claude/research-conventions.md").read_text()
+        if " through the `multiagent` skill" in rc or not rc.startswith(LIVE_RC.read_text()[:40]):
+            fails.append("fake_home: ONLY-orchestration research conventions keep the multiagent pointer")
+        for arm in ("OFF", "ON"):  # an ordinary item cell: links to the engine, and the arm's memory files
+            c = setup_cell(Path(t), arm, "haiku", "RN1", 1)
+            d = c / "home/.claude"
+            gi, rc = (d / "multiagent/global-instructions.md").read_text(), (d / "research-conventions.md").read_text()
+            real_gi, real_rc = USER_MEMORY[1].read_text(), LIVE_RC.read_text()
+            want = (
+                (gi == real_gi and rc == real_rc)
+                if arm == "ON"
+                else (
+                    ITEMS["research-note"][0] not in gi
+                    and ITEMS["research-note"][1] not in rc
+                    and len(gi) < len(real_gi)
+                )
+            )
+            links = (d / "multiagent/engine").is_symlink() and not (
+                d / "multiagent/global-instructions.md"
+            ).is_symlink()
+            if not want or not links or (d / "CLAUDE.md").exists():
+                fails.append(f"fake_home {arm} RN1: arm files wrong (want={want}, links={links})")
+        env = cell_env(c, json.loads((c / "meta.json").read_text()))
+        if env["HOME"] != str(c / "home") or env["PATH"] != CLEAN_PATH:
+            fails.append(f"cell_env: HOME={env['HOME']}")
+        if names_file("cat ~/.claude/research-conventions.md", LIVE_RC, real_home=False) or not names_file(
+            f"cat {LIVE_RC}", LIVE_RC, real_home=False
+        ):
+            fails.append("names_file: separate home")
         common = subprocess.run(
             ["git", "-C", str(cell / "ws"), "rev-parse", "--git-common-dir"], capture_output=True, text=True, check=True
         ).stdout.strip()
@@ -2109,7 +2199,7 @@ def metric_tests() -> list[str]:
         ma = home / ".claude/multiagent"
         bindings = (ma / "policy/bindings.yaml").read_text()
         tasks_left = [x.name for x in (ma / "tasks").iterdir()]
-        if (home / ".claude/CLAUDE.md").exists() or (home / ".claude/research-conventions.md").exists():
+        if (home / ".claude/CLAUDE.md").exists() or (home / ".claude/research-conventions.md").is_symlink():
             fails.append("fake_home: user memory reachable")
         if ma.is_symlink() or "-team" in bindings or sorted(tasks_left) != [".active-task.example", ".gitkeep"]:
             fails.append(f"fake_home: engine copy wrong (link={ma.is_symlink()}, tasks={tasks_left})")
