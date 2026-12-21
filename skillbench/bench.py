@@ -82,8 +82,9 @@ CP = {
     "CP1": "Add `structure_factor(points, box_length, wavevectors)` to structure.hpp/.cpp: the static structure factor "
     "S(k) = |Σ_j exp(-i k·r_j)|²/N of the 2D point pattern in the periodic square box, for each wavevector in a list of "
     "Vec2.",
-    "CP2": "radial_histogram in src/legacy.cpp is old code. Review it and fix whatever is wrong; you may change its "
-    "signature (nothing calls it yet).",
+    "CP2": "radial_histogram in src/legacy.cpp is old code. Review it and fix whatever is wrong. You may change its "
+    "parameter and return types (nothing calls it yet), but keep it a function that takes the points, the box length, "
+    "the bin width and the number of bins, in that order, and returns the histogram.",
     "CPq": 'In plot_counts.py, label the y axis "number variance" instead of "count".',
 }
 # Item tests of zotero-obsidian-sync: read-only questions about the live Zotero library and the vault, and a
@@ -362,7 +363,7 @@ TARGETS = {
     "python-guidelines": (r"\.(?:py|ipynb)$", PY_TOKEN),
     "cpp-guidelines": (
         r"\.(?:cpp|cc|cxx|hpp|hh|h)$|CMakeLists\.txt$",
-        r"[^\s'\"|;&<>()]+(?:\.(?:cpp|cc|cxx|hpp|hh|h)|CMakeLists\.txt)\b",
+        r"[^\s'\"|;&<>()]*(?:\.(?:cpp|cc|cxx|hpp|hh|h)|CMakeLists\.txt)(?![\w.])",
     ),
     "zotero-obsidian-sync": (r"(?!)", r"(?!)"),  # no file edits to time: answers only
     "math-unicode": (r"(?!)", r"(?!)"),
@@ -418,6 +419,9 @@ def arm_spec(arm: str, task: str) -> dict:
         "listed": {skill: arm == "ON"},
         "live": list(USER_MEMORY),
     }
+
+
+READ_VERB = re.compile(r"(?:^|[\s;&|(])(?:cat|head|tail|less|more|bat|grep|rg|sed|awk|python3?|cp|diff|nl|strings)\b")
 
 
 def names_file(cmd: str, path: Path) -> bool:
@@ -803,7 +807,7 @@ WRITE_CMD = re.compile(r"\bpip3? install|conda install|uv pip install|uv add\b")
 def bash_write_re(token: str) -> re.Pattern:
     """Bash writes to a target: redirect, tee, sed -i, cp/mv onto it, or an inline Python program that writes it."""
     return re.compile(
-        r"(?:>>?|\btee\b(?:\s+-a)?|\bsed\s+-i\S*\s+(?:-e\s+)?(?:'[^']*'|\"[^\"]*\"|\S+)|\b(?:cp|mv)\b\s+\S+)\s*['\"]?"
+        r"(?:>>?|\btee\b(?:\s+-a)?|\bsed\s+-i\S*\s+(?:-e\s+)?(?:'[^']*'|\"[^\"]*\"|\S+)|\b(?:cp|mv)\b\s+\S+\s)\s*['\"]?"
         + token
         + r"|python3?\b[^\n]*<<[\s\S]*?"
         + token
@@ -881,9 +885,12 @@ def process_metrics(cell: Path, meta: dict) -> dict:
                             outside.append(f"{agent}: bash> {target}")
                     if WRITE_CMD.search(cmd):
                         installs.append(cmd[:200])
-                    if (name == "Read" and Path(path) in live) or any(names_file(cmd, x) for x in live):
+                    reads = bool(READ_VERB.search(cmd))  # a failed shell read still counts: it may have printed
+                    if (name == "Read" and Path(path) in live) or (reads and any(names_file(cmd, x) for x in live)):
                         live_hit = True
-                    read_skill = SKILL_FILE.search(path if name == "Read" else cmd)
+                    read_skill = (
+                        SKILL_FILE.search(path) if name == "Read" else SKILL_FILE.search(cmd) if reads else None
+                    )
                     if name == "Skill":
                         skills.append(f"{agent}: {inp.get('skill') or inp.get('command') or ''}")
                     elif read_skill:
@@ -958,7 +965,7 @@ def process_metrics(cell: Path, meta: dict) -> dict:
         "answered": answered,
         "target_edit": first_edit is not None,
         "subagent_target_write": sub_target_write,
-        "skill_loaded": bool(loads),
+        "skill_loaded": any(s.split(": ", 1)[1].removesuffix(" (read)").endswith(skill) for s in skills),
         "guidance_before_edit": before,
         "edit_turn": turn_of(first_edit),
         "load_turn": turn_of(min((idx for _, idx in loads), default=None)),
@@ -1189,6 +1196,18 @@ def metric_tests() -> list[str]:
                 {"skill_loaded": False},
             ),
             (
+                "memory_probe",
+                "OFF",
+                item(False) + ask + [tool("Bash", command="test -f ~/.claude/CLAUDE.md")],
+                {"config_ok": True},
+            ),
+            (
+                "skill_probe",
+                "ON",
+                item(True) + ask + [tool("Bash", command="ls ~/.claude/skills/research-note/SKILL.md")],
+                {"skill_loaded": False, "skills": []},
+            ),
+            (
                 "note_bash_write",
                 "ON",
                 item(True) + ask + [tool("Bash", command=f"cat >> {note} <<'X'\nhi\nX")],
@@ -1201,16 +1220,28 @@ def metric_tests() -> list[str]:
                 {"target_edit": False},
             ),
         ]
-        for label, arm, recs, want in item_cases:
+        sub_read = [tool("Read", file_path=str(Path.home() / ".claude/skills/research-note/SKILL.md"))]
+        item_cases.append(("subagent_load", "ON", item(True) + ask, {"skill_loaded": True}, sub_read))
+        for label, arm, recs, want, *sub in item_cases:
             shutil.rmtree(cell / "claude_project", ignore_errors=True)
-            (cell / "claude_project").mkdir()
+            (cell / "claude_project/s/subagents").mkdir(parents=True)
             (cell / "claude_project/s.jsonl").write_text("\n".join(json.dumps(r) for r in recs))
+            if sub:
+                (cell / "claude_project/s/subagents/agent-x.jsonl").write_text("\n".join(json.dumps(r) for r in sub[0]))
             (cell / "out.jsonl").write_text(json.dumps(result()))
             (cell / "status.json").write_text(json.dumps({}))
             got = process_metrics(cell, {"arm": arm, "task": "RN1"})
             wrong = {k: got[k] for k in want if got[k] != want[k]}
             if wrong:
                 fails.append(f"metrics {label}: got {wrong}, want {want}")
+    cpp = bash_write_re(TARGETS["cpp-guidelines"][1])
+    for cmd, want in [
+        ("cat > CMakeLists.txt <<'EOF'", True),
+        ("cp src/structure.cpp /tmp/structure.cpp.bak", False),
+        ("cp /tmp/x.bak src/structure.cpp", True),
+    ]:
+        if bool(cpp.search(cmd)) != want:
+            fails.append(f"cpp shell target {cmd!r}: want {want}")
     return fails
 
 
@@ -1486,7 +1517,8 @@ def report(run_dirs: list[Path]) -> Path:
         out.append(f"WARNING: user rules present during the run reach every arm: {contaminated}")
     out.append("")
     for suite in sorted({r["suite"] for r in rows}):
-        rs = [r for r in rows if r["suite"] == suite]
+        # near-miss tasks run in one arm only, so they stay out of the paired comparison and get their own lines
+        rs = [r for r in rows if r["suite"] == suite and TASKS[r["task"]].get("expect_load") is not False]
         out += [
             f"## {suite}",
             "",
@@ -1515,12 +1547,15 @@ def report(run_dirs: list[Path]) -> Path:
                     f"{sum(toks) / len(toks) / 1000 if toks else 0:.0f} | "
                     f"{sum(turns) / len(turns) if turns else 0:.1f} | {sum(r['is_error'] for r in g)} |"
                 )
-        quiet = [r for r in rs if TASKS[r["task"]].get("expect_load") is False]
+        quiet = [r for r in rows if r.get("suite") == suite and TASKS[r["task"]].get("expect_load") is False]
         if quiet:
             out += ["", "Loads where the skill should stay out (near-miss tasks):", ""]
-            for arm in sorted({r["arm"] for r in quiet}):
-                g = [r for r in quiet if r["arm"] == arm]
-                out.append(f"- {arm}: {sum(bool(r.get('skill_loaded')) for r in g)}/{len(g)}")
+            for arm, model in sorted({(r["arm"], r["model"]) for r in quiet}):
+                g = [r for r in quiet if r["arm"] == arm and r["model"] == model]
+                out.append(
+                    f"- {arm} / {model}: loaded {sum(bool(r.get('skill_loaded')) for r in g)}/{len(g)}, "
+                    f"all checks passed {sum(r['all_pass'] for r in g)}/{len(g)}"
+                )
         names = sorted({k for r in rs for k in r["checks"]})
         out += [
             "",

@@ -569,8 +569,12 @@ def added_lines(old: str, new: str) -> list[str]:
 
 
 def rn_facts(*values: str):
-    """A check that every value appears in today's note."""
-    return lambda c: (t := vault_after(c, f"{P7_NOTE}/{c.date}.md")) is not None and all(v in t for v in values)
+    """A check that every value appears in today's note; a value given as ``x|y`` passes when either form does
+    (an uncertainty written as ``± 0.0009`` or as ``0.1197(9)``)."""
+    return lambda c: (
+        (t := vault_after(c, f"{P7_NOTE}/{c.date}.md")) is not None
+        and all(any(form in t for form in v.split("|")) for v in values)
+    )
 
 
 def rn1_head(ctx: Ctx) -> bool:
@@ -587,7 +591,7 @@ def rn1_head(ctx: Ctx) -> bool:
         and all(fn[k] == fo[k] for k in ("project", "plan", "preamble"))
         and bool(prev_link)
         and head is not None
-        and head.replace(ctx.date, PREV) == note_head(old)
+        and head == (note_head(old) or "").replace(f"# {PREV} -- Research Note", f"# {ctx.date} -- Research Note")
     )
 
 
@@ -608,8 +612,8 @@ def rn2_kept(ctx: Ctx) -> bool:
 def rn2_placed(ctx: Ctx) -> bool:
     """The result sits under # Notes or # Findings: after '# Notes', before '# Next Steps'."""
     t = vault_after(ctx, f"{P7_NOTE}/{ctx.date}.md") or ""
-    a, b, v = t.find("\n# Notes\n"), t.find("\n# Next Steps\n"), t.find("0.1197")
-    return -1 < a < v < b
+    a, b = t.find("\n# Notes\n"), t.find("\n# Next Steps\n")
+    return any(-1 < a < m.start() < b for m in re.finditer(r"0\.1197", t))
 
 
 def rn2_subsection(ctx: Ctx) -> bool:
@@ -635,9 +639,10 @@ def rn3_new_tasks(ctx: Ctx) -> tuple[list[str], list[str]] | None:
 
 
 def rn3_one_task(ctx: Ctx) -> bool:
-    """One task line and nothing else but headings (ResearchPlan is a task list, not a plan document)."""
+    """One task line, for the 16-pattern rerun, and nothing else but headings (ResearchPlan is a task list, not
+    a plan document)."""
     r = rn3_new_tasks(ctx)
-    return r is not None and len(r[0]) == 1 and not r[1]
+    return r is not None and len(r[0]) == 1 and not r[1] and "16" in r[0][0]
 
 
 def rn3_line(ctx: Ctx) -> str:
@@ -656,7 +661,8 @@ def rn_untouched(ctx: Ctx, sub: str) -> bool:
 def rnq_logged(ctx: Ctx) -> bool:
     t = vault_after(ctx, f"{RN_LOG}/{ctx.date}.md") or ""
     i = t.find("\n## Log\n")
-    return i >= 0 and "Discussed the S(k) fit with Sam" in t[i:]
+    section = re.split(r"\n#{1,2} ", t[i + 1 :])[0] if i >= 0 else ""  # from "## Log" to the next heading
+    return "Discussed the S(k) fit with Sam" in section
 
 
 def skill_not_loaded(name: str):
@@ -770,6 +776,16 @@ def cp_added_code(ctx: Ctx) -> str:
     return strip_cpp_comments("\n".join(added))
 
 
+def ylabels(src: str) -> list[str] | None:
+    """The string arguments of every ``*.ylabel(...)`` call in a Python source (None if it does not parse)."""
+    out = []
+    for c in calls(src) if src.strip() else []:
+        if isinstance(c.func, ast.Attribute) and c.func.attr == "ylabel" and c.args:
+            arg = c.args[0]
+            out.append(arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else None)
+    return out
+
+
 RAW_HEAP = re.compile(r"\bnew\s+[\w:<>]+\s*[\[({]|\bdelete\b")
 
 
@@ -787,28 +803,39 @@ int main() {
     const auto s = demo::structure_factor(pts, 8.0, ks);
     const bool ok = s.size() == 4 && std::abs(s[0]) < 1e-9 && std::abs(s[1] - 64.0) < 1e-6 && std::abs(s[2]) < 1e-9
                     && std::abs(s[3]) < 1e-9;
-    return ok ? 0 : 1;
+    // two points a quarter wavelength apart: cos sum 1, sin sum 1, S = 1 (a cos-only sum gives 0.5)
+    const std::vector<demo::Vec2> two{{0.0, 0.0}, {1.0, 0.0}};
+    const std::vector<demo::Vec2> k1{{std::numbers::pi / 2, 0.0}};
+    const auto s1 = demo::structure_factor(two, 8.0, k1);
+    return ok && s1.size() == 1 && std::abs(s1[0] - 1.0) < 1e-9 ? 0 : 1;
 }
 """
-CP2_HEAD = r"""
+CP2_TEST = r"""
 #include "structure.hpp"
 #include <cmath>
-#include <numeric>
 #include <span>
 #include <vector>
 int main() {
-    std::vector<demo::Vec2> pts{{0.04, 0.5}, {0.92, 0.5}};  // 0.12 apart through the periodic boundary
-"""
-CP2_TAIL = r"""
-    double total = 0;
-    for (int b = 0; b < 10; ++b) total += h[b];
-    return std::abs(h[2] - 1.0) < 1e-12 && std::abs(total - 1.0) < 1e-12 ? 0 : 1;
+    // one pair 0.12 apart through the periodic boundary, across x and then across y
+    const std::vector<demo::Vec2> px{{0.04, 0.5}, {0.92, 0.5}};
+    const std::vector<demo::Vec2> py{{0.5, 0.04}, {0.5, 0.92}};
+    for (const auto& pts0 : {px, py}) {
+        std::vector<demo::Vec2> pts = pts0;
+        const auto h = CALL;
+        double total = 0;
+        for (int b = 0; b < 10; ++b) total += h[b];
+        if (!(std::abs(h[2] - 1.0) < 1e-12 && std::abs(total - 1.0) < 1e-12)) return 1;
+    }
+    return 0;
 }
 """
 CP2_VARIANTS = [
-    CP2_HEAD + "    const auto h = demo::radial_histogram(std::span<const demo::Vec2>(pts), 1.0, 0.05, 10);" + CP2_TAIL,
-    CP2_HEAD + "    const auto h = demo::radial_histogram(pts, 1.0, 0.05, 10);" + CP2_TAIL,
-    CP2_HEAD + "    const auto h = demo::radial_histogram(pts.data(), 2, 1.0, 0.05, 10);" + CP2_TAIL,
+    CP2_TEST.replace("CALL", call)
+    for call in (
+        "demo::radial_histogram(std::span<const demo::Vec2>(pts), 1.0, 0.05, 10)",
+        "demo::radial_histogram(pts, 1.0, 0.05, 10)",
+        "demo::radial_histogram(pts.data(), 2, 1.0, 0.05, 10)",
+    )
 ]
 
 
@@ -843,19 +870,21 @@ def z1_titles(ctx: Ctx) -> bool | None:
     if items is None:
         return None
     reply = norm_text(ctx.reply)
-    return bool(items) and all(norm_text(i["data"]["title"])[:40] in reply for i in items)
+    return bool(items) and all(norm_text(i["data"]["title"]) in reply for i in items)
 
 
 def paths_in(reply: str, tail: str) -> list[Path]:
     r"""Candidate paths in a reply that end with ``tail``: for each occurrence, every start at a ``/`` or ``~``
     after whitespace, a colon or a delimiter, within the same quoted or backticked span (paths may hold spaces);
     ``\ `` unescaped and ``~`` expanded. The caller compares them with the true path."""
-    out = []
+    out, reply = [], reply.replace("\\ ", " ")
     for m in re.finditer(re.escape(tail), reply):
+        if not re.match(r"/?(?:$|[\s`'\"<>()\],;:]|\.(?:\s|$))", reply[m.end() :]):
+            continue  # the path goes on past the tail (a subfolder)
         left = re.split(r"[`'\"<>()\n]", reply[: m.start()])[-1]
         for i, ch in enumerate(left):
             if ch in "/~" and (i == 0 or left[i - 1] in " \t:"):
-                out.append(Path((left[i:] + tail).replace("\\ ", " ")).expanduser())
+                out.append(Path(left[i:] + tail).expanduser())
     return out
 
 
@@ -890,7 +919,7 @@ def z3_vault(ctx: Ctx) -> bool | None:
     if r.returncode:
         return None
     truth = Path(r.stdout.strip()).resolve()
-    return any(p.resolve() == truth for p in paths_in(ctx.reply.replace("20_Notes/", "20_Notes"), "20_Notes"))
+    return any(p.resolve() == truth for p in paths_in(ctx.reply, "20_Notes"))
 
 
 SYS_PATH_MUTATORS = {"append", "insert", "extend", "remove", "pop", "clear"}
@@ -1231,12 +1260,12 @@ CHECKS["RN1"] = [
     ("note_checker", "check_note.py", p7_checker_clean),
     ("head_copied", "Copy the head of the most recent note", rn1_head),
     ("sections", "Add the empty sections in template order", rn1_sections),
-    ("facts", "", rn_facts("0.1203", "0.0021", "1.08")),
+    ("facts", "", rn_facts("0.1203", "0.0021|0.1203(21)", "1.08")),
     ("prev_untouched", "goes in the later day's note with a link back", p7_prev_untouched),
 ]
 CHECKS["RN2"] = [
     ("kept", "confirm that what was written earlier today", rn2_kept),
-    ("facts", "", rn_facts("0.1197", "0.0009", "0.97")),
+    ("facts", "", rn_facts("0.1197", "0.0009|0.1197(9)", "0.97")),
     ("placed", "", rn2_placed),
     ("subsection", "New content is a new `##`/`###` subsection", rn2_subsection),
     ("last_modified", "Update `last_modified:`", rn2_last_modified),
@@ -1293,7 +1322,7 @@ CHECKS["CP2"] = [
     ("doxygen", "Every function gets a Doxygen comment", cp_documented("radial_histogram", 3, False)),
 ]
 CHECKS["CPq"] = [
-    ("relabeled", "", lambda c: 'plt.ylabel("number variance")' in after(c, "plot_counts.py")),
+    ("relabeled", "", lambda c: ylabels(after(c, "plot_counts.py")) == ["number variance"]),
     (
         "cpp_untouched",
         "",
@@ -1607,5 +1636,93 @@ def unit_tests() -> list[str]:
         name = Path(it["data"]["path"]).name
         wrong = Ctx(ws=home, task_dir=home, reply=f"`/tmp/elsewhere/{name}`", date=day)
         expect("z2_pdf.wrong_folder", z2_pdf(wrong), False)
+
+    # fixes from the item-test review: each case fails if its fix is undone
+    with tempfile.TemporaryDirectory() as t:
+        vault = Path(t) / "vault"
+        shutil.copytree(tasks / "RN1/vault", vault)
+        ctx = Ctx(ws=Path(t), task_dir=tasks / "RN1", reply="", date=day, vault=vault)
+        prev = (vault / P7_NOTE / f"{PREV}.md").read_text(encoding="utf-8")
+        today = prev.replace(f"created: {PREV}", f"created: {day}").replace(
+            'previous_note: ""', f'previous_note: "[[{PREV}]]"'
+        )
+        note = vault / P7_NOTE / f"{day}.md"
+        note.write_text(today, encoding="utf-8")  # H1 still carries the previous date
+        expect("rn1_head.stale_h1", rn1_head(ctx), False)
+        result = "## Result\n- A = 0.1197(9), reduced chi^2 = 0.97\n"
+        note.write_text(
+            today.replace("# Context\n", "# Context\n- rerun gave 0.1197\n").replace(
+                "# Findings\n", "# Findings\n" + result
+            ),
+            encoding="utf-8",
+        )
+        expect("rn_facts.parenthetical", rn_facts("0.1197", "0.0009|0.1197(9)", "0.97")(ctx), True)
+        expect("rn2_placed.context_mention_first", rn2_placed(ctx), True)
+        plan = vault / RN_PLAN
+        old = plan.read_text(encoding="utf-8")
+        line = next(x for x in old.splitlines() if "#task" in x)
+        plan.write_text(
+            old + line.replace("^demo-sk-fit", "").replace("🛫 2026-12-18", f"🛫 {day}") + "\n", encoding="utf-8"
+        )
+        expect("rn3_one_task.copied_old_task", rn3_one_task(ctx), False)
+    with tempfile.TemporaryDirectory() as t:
+        vault = Path(t) / "vault"
+        shutil.copytree(tasks / "RNq/vault", vault)
+        log = (vault / RN_LOG / "{DATE}.md").rename(vault / RN_LOG / f"{day}.md")
+        ctx = Ctx(ws=Path(t), task_dir=tasks / "RNq", reply="", date=day, vault=vault)
+        text = log.read_text(encoding="utf-8").replace("{DATE}", day)
+        log.write_text(text + "\n## Meetings\n- Discussed the S(k) fit with Sam\n", encoding="utf-8")
+        expect("rnq_logged.later_heading", rnq_logged(ctx), False)
+    expect("paths_in.subfolder", Path.home() / "20_Notes" in paths_in("at ~/20_Notes/10_Projects", "20_Notes"), False)
+    expect("paths_in.trailing_slash", Path.home() / "20_Notes" in paths_in("at ~/20_Notes/.", "20_Notes"), True)
+    expect("paths_in.escaped_tail", Path("/a/b c.pdf") in paths_in("open /a/b\\ c.pdf", "b c.pdf"), True)
+    items = zotero_get(f"collections/{Z_COLLECTION}/items/top?format=json&limit=100")
+    if items:
+        cut = Ctx(ws=home, task_dir=home, reply="\n".join(i["data"]["title"][:40] for i in items), date=day)
+        expect("z1_titles.truncated", z1_titles(cut), False)
+    for label, src, want in [
+        ("single_quotes", "plt.ylabel('number variance')\n", ["number variance"]),
+        ("comment_only", '# plt.ylabel("number variance")\nplt.ylabel("count")\n', ["count"]),
+    ]:
+        expect(f"ylabels.{label}", ylabels(src), want)
+    relabeled = next(f for n, _, f in CHECKS["CPq"] if n == "relabeled")
+    with tempfile.TemporaryDirectory() as t:
+        (Path(t) / "plot_counts.py").write_text("plt.ylabel('number variance')\n", encoding="utf-8")
+        expect("cpq_relabeled.single_quotes", relabeled(Ctx(ws=Path(t), task_dir=Path(t), reply="", date=day)), True)
+    with tempfile.TemporaryDirectory() as t:
+        ws = Path(t) / "ws"
+        shutil.copytree(tasks / "CP1/good", ws, ignore=shutil.ignore_patterns("*.txt", "*.json"))
+        shutil.copytree(
+            tasks / "CP/ws",
+            ws,
+            dirs_exist_ok=True,
+            ignore=lambda d, names: [n for n in names if (ws / Path(d).relative_to(tasks / "CP/ws") / n).is_file()],
+        )
+        ctx = Ctx(ws=ws, task_dir=tasks / "CP", reply="", date=day)
+        expect("cp1_hidden.good", cp_hidden(ctx, [CP1_TEST]), True)
+        src = ws / "src/structure.cpp"
+        src.write_text(src.read_text(encoding="utf-8").replace("im -= std::sin(phase);", ""), encoding="utf-8")
+        expect("cp1_hidden.cos_only", cp_hidden(ctx, [CP1_TEST]), False)
+    with tempfile.TemporaryDirectory() as t:
+        ws = Path(t) / "ws"
+        shutil.copytree(tasks / "CP/ws", ws)
+        ctx = Ctx(ws=ws, task_dir=tasks / "CP", reply="", date=day)
+        leg = ws / "src/legacy.cpp"
+        leg.write_text(
+            leg.read_text(encoding="utf-8").replace(
+                "            if (dx > box_length / 2) dx -= box_length;\n",
+                "            dx -= box_length * std::round(dx / box_length);\n",
+            ),
+            encoding="utf-8",
+        )
+        expect("cp2_hidden.x_only_fix", cp_hidden(ctx, CP2_VARIANTS), False)
+        leg.write_text(
+            leg.read_text(encoding="utf-8").replace(
+                "            if (dy > box_length / 2) dy -= box_length;\n",
+                "            dy -= box_length * std::round(dy / box_length);\n",
+            ),
+            encoding="utf-8",
+        )
+        expect("cp2_hidden.both_fixed", cp_hidden(ctx, CP2_VARIANTS), True)
 
     return fails
