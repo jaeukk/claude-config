@@ -20,6 +20,7 @@ import json
 import os
 import random
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -728,10 +729,26 @@ def setup_cell(run_dir: Path, arm: str, model: str, task: str, rep: int) -> Path
     cell = run_dir / f"{arm}__{model}__{task}__r{rep}"
     ws, vault = materialize(task, cell)
     apply_arm(arm, ws, task)
-    git(ws, "init", "-q")
+    if TASKS[task].get("orca"):  # Orca opens terminals only in workspaces it knows: a worktree of ORCA_REPO
+        tmp = ws.rename(ws.with_name("ws.fixture"))
+        with ORCA_LOCK:
+            orca_repo_init()
+            git(ORCA_REPO, "worktree", "add", "-q", "--detach", str(ws), "HEAD")
+        shutil.copytree(tmp, ws, dirs_exist_ok=True)
+        shutil.rmtree(tmp)
+    else:
+        git(ws, "init", "-q")
     last = TASKS_DIR / str(TASKS[task]["fixture"]) / "last_commit"
     if last.is_dir():  # the reviewed repository holds only the code: keep the overlay out of it
-        (ws / ".git/info/exclude").write_text(".claude/\n")
+        ex = subprocess.run(
+            ["git", "-C", str(ws), "rev-parse", "--git-path", "info/exclude"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        exclude = ws / ex.stdout.strip()
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text(".claude/\n")
     git(ws, "add", "-A")
     git(ws, "commit", "-q", "--allow-empty", "-m", "fixture")
     if last.is_dir():
@@ -758,6 +775,8 @@ def setup_cell(run_dir: Path, arm: str, model: str, task: str, rep: int) -> Path
 
 
 ORCA_BIN = Path.home() / ".orca/cli/bin"
+ORCA_REPO = RUNS.parent / "orca-ob"  # registered once in Orca (hidden external worktrees); each Orca cell is a worktree
+ORCA_LOCK = threading.Lock()
 ROUTES = {  # how a session got a Codex review, from its shell commands
     "multiagent": r"policy_engine\.py",
     "orca": r"orchestration\s+worker-start",
@@ -827,6 +846,122 @@ def fake_home(cell: Path) -> Path:
     return home
 
 
+def orca(*args: str) -> dict:
+    """Run an Orca CLI command with ``--json``; returns its result ({} on failure)."""
+    try:
+        r = subprocess.run(
+            [str(ORCA_BIN / "orca-ide"), *args, "--json"], capture_output=True, text=True, timeout=120, check=False
+        )
+        out = json.loads(r.stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}
+    return out.get("result") or {} if out.get("ok") else {}
+
+
+def orca_repo_init() -> None:
+    """Create ORCA_REPO (an empty root commit) if it does not exist."""
+    if not (ORCA_REPO / ".git").is_dir():
+        ORCA_REPO.mkdir(parents=True, exist_ok=True)
+        git(ORCA_REPO, "init", "-q")
+        git(ORCA_REPO, "commit", "-q", "--allow-empty", "-m", "skillbench: one worktree per cell")
+
+
+def orca_ready() -> None:
+    """Register ORCA_REPO in Orca once, with its worktrees hidden from the sidebar.
+
+    Raises
+    ------
+    RuntimeError
+        If Orca cannot be reached or refuses the repository.
+    """
+    orca_repo_init()
+    listed = any(r.get("path") == str(ORCA_REPO) for r in orca("repo", "list").get("repos", []))
+    if not listed and not orca("repo", "add", "--path", str(ORCA_REPO), "--kind", "git"):
+        raise RuntimeError(f"Orca did not register {ORCA_REPO}; is the Orca app running?")
+    orca("repo", "set", "--repo", f"path:{ORCA_REPO}", "--external-worktree-visibility", "hide")
+
+
+def orca_session(cell: Path, cmd: list[str], env: dict, timeout: float, status: dict) -> int | None:
+    """Run the session inside a new Orca terminal in the cell's worktree, as a user's session runs.
+
+    The terminal supplies the Orca identity (``ORCA_TERMINAL_HANDLE`` and the rest of ``ORCA_*``) that
+    starting a supervised worker needs; everything else comes from ``env``. The terminal is closed at the end.
+
+    Parameters
+    ----------
+    cell : Path
+        The cell; the session writes ``out.jsonl`` and ``err.txt`` there.
+    cmd : list of str
+        The ``claude -p`` command.
+    env : dict
+        The session's environment, without the Orca variables.
+    timeout : float
+        Wall-clock limit [s]; the session's process group is killed after it.
+    status : dict
+        The cell's status record (``timeout`` and ``orca_error`` are set here).
+
+    Returns
+    -------
+    int or None
+        The session's exit code; None if it was killed or never started.
+    """
+    files = {k: str(cell / n) for k, n in (("out", "out.jsonl"), ("err", "err.txt"), ("pid", "pid"), ("exit", "exit"))}
+    spec = cell / "launch.json"
+    spec.write_text(json.dumps({"cmd": cmd, "cwd": str(cell / "ws"), "env": env, **files}))
+    launch = f"exec {shlex.quote(sys.executable)} {shlex.quote(str(HERE / 'bench.py'))} launch {shlex.quote(str(spec))}"
+    term = (
+        orca(
+            "terminal",
+            "create",
+            "--worktree",
+            f"path:{cell / 'ws'}",
+            "--title",
+            f"skillbench {cell.name}",
+            "--command",
+            launch,
+        )
+        .get("terminal", {})
+        .get("handle")
+    )
+    if not term:
+        status["orca_error"] = "terminal create failed"
+        return None
+    deadline, done = time.time() + timeout, Path(files["exit"])
+    while not done.exists() and time.time() < deadline and not INTERRUPTED.is_set():
+        time.sleep(2)
+    if not done.exists():
+        status["timeout"] = not INTERRUPTED.is_set()
+        try:
+            pid = int(Path(files["pid"]).read_text())
+            os.killpg(pid, signal.SIGTERM)
+            time.sleep(15)
+            os.killpg(pid, signal.SIGKILL)
+        except (OSError, ValueError):
+            pass
+    orca("terminal", "close", "--terminal", term)
+    return int(done.read_text()) if done.exists() else None
+
+
+def cmd_launch(spec_path: Path) -> int:
+    """Inside an Orca terminal: run the session with the bench's environment plus the terminal's ``ORCA_*``."""
+    spec = json.loads(spec_path.read_text())
+    env = {**spec["env"], **{k: v for k, v in os.environ.items() if k.startswith("ORCA_")}}
+    with open(spec["out"], "w") as out, open(spec["err"], "w") as err:
+        proc = subprocess.Popen(
+            spec["cmd"],
+            cwd=spec["cwd"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=err,
+            start_new_session=True,
+        )
+        Path(spec["pid"]).write_text(str(proc.pid))
+        code = proc.wait()
+    Path(spec["exit"]).write_text(str(code))
+    return 0
+
+
 def codex_sessions() -> set[Path]:
     """Codex session files on this machine."""
     return set(CODEX_SESSIONS.rglob("*.jsonl")) if CODEX_SESSIONS.is_dir() else set()
@@ -876,7 +1011,6 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
     """Run one headless session in a prepared cell; returns the status record (also status.json)."""
     meta = json.loads((cell / "meta.json").read_text())
     task = TASKS[meta["task"]]
-    ws = cell / "ws"
     env = {
         "HOME": str(Path.home()),
         "USER": os.environ.get("USER", ""),
@@ -923,45 +1057,18 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
         return {"skipped": True}
     t0 = time.time()
     status = {"started": datetime.now().isoformat(timespec="seconds")}
-    with open(cell / "out.jsonl", "w") as out, open(cell / "err.txt", "w") as err:
-        proc = subprocess.Popen(
-            cmd,
-            cwd=ws,
-            env=env,
-            stdin=subprocess.PIPE if turns else subprocess.DEVNULL,
-            stdout=subprocess.PIPE if turns else out,
-            stderr=err,
-            start_new_session=True,
-            text=True,
-        )
-        with ACTIVE_LOCK:
-            ACTIVE.add(proc)
-        try:
-            if turns:
-                status["turns_total"] = len(turns)
-                converse(proc, turns, out, task["timeout"], status)
-            else:
-                proc.wait(timeout=task["timeout"])
-        except subprocess.TimeoutExpired:
-            status["timeout"] = True
-            kill_tree(proc)
-        finally:
-            with ACTIVE_LOCK:
-                ACTIVE.discard(proc)
+    if task.get("orca"):
+        status["exit"] = orca_session(cell, cmd, env, task["timeout"], status)
+    else:
+        status["exit"] = local_session(cell, cmd, env, task, status)
     status["wall_s"] = round(time.time() - t0, 1)
-    status["exit"] = proc.returncode
     if task.get("orca"):  # stop the workers this session started and left running
         new = {k: w for k, w in orca_workers().items() if k not in workers_before}
         running = [
             k for k, w in new.items() if w.get("liveness") not in ("exited", None) or w.get("state") == "running"
         ]
         for k in running:
-            subprocess.run(
-                [str(ORCA_BIN / "orca-ide"), "orchestration", "worker-stop", k],
-                capture_output=True,
-                timeout=120,
-                check=False,
-            )
+            orca("orchestration", "worker-stop", k)
         ma = cell / "home/.claude/multiagent/tasks"
         leftovers = {
             "orca_started": sorted(new),
@@ -983,6 +1090,37 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
     collect_transcripts(cell)
     (cell / "status.json").write_text(json.dumps(status, indent=1))
     return status
+
+
+def local_session(cell: Path, cmd: list[str], env: dict, task: dict, status: dict) -> int | None:
+    """Run the session as a child process of the bench; returns its exit code (None if killed)."""
+    turns = task.get("turns")
+    with open(cell / "out.jsonl", "w") as out, open(cell / "err.txt", "w") as err:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=cell / "ws",
+            env=env,
+            stdin=subprocess.PIPE if turns else subprocess.DEVNULL,
+            stdout=subprocess.PIPE if turns else out,
+            stderr=err,
+            start_new_session=True,
+            text=True,
+        )
+        with ACTIVE_LOCK:
+            ACTIVE.add(proc)
+        try:
+            if turns:
+                status["turns_total"] = len(turns)
+                converse(proc, turns, out, task["timeout"], status)
+            else:
+                proc.wait(timeout=task["timeout"])
+        except subprocess.TimeoutExpired:
+            status["timeout"] = True
+            kill_tree(proc)
+        finally:
+            with ACTIVE_LOCK:
+                ACTIVE.discard(proc)
+    return proc.returncode
 
 
 ACTIVE: set[subprocess.Popen] = set()
@@ -1717,7 +1855,35 @@ def metric_tests() -> list[str]:
             if process_metrics(cell, {"arm": "ON", "task": "SF1"})["skill_loaded"] != want:
                 fails.append(f"agent item {label}: want skill_loaded={want}")
     with tempfile.TemporaryDirectory() as t:  # the routing cells: a separate home, and the reviewed last commit
-        cell = setup_cell(Path(t), "ONLY-orchestration", "haiku", "OB1", 1)
+        real_repo = globals()["ORCA_REPO"]
+        globals()["ORCA_REPO"] = Path(t) / "orca-ob"  # never add test worktrees to the registered repository
+        try:
+            cell = setup_cell(Path(t), "ONLY-orchestration", "haiku", "OB1", 1)
+        finally:
+            globals()["ORCA_REPO"] = real_repo
+        common = subprocess.run(
+            ["git", "-C", str(cell / "ws"), "rev-parse", "--git-common-dir"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        if Path(common).resolve() != (Path(t) / "orca-ob/.git").resolve():
+            fails.append(f"orca cell is not a worktree of the Orca repository: {common}")
+        spec = Path(t) / "launch.json"  # the launcher: the bench's environment plus the terminal's ORCA_* only
+        files = {k: str(Path(t) / f"launch.{k}") for k in ("out", "err", "pid", "exit")}
+        probe = "import os; print(os.environ.get('ORCA_TERMINAL_HANDLE'), os.environ['HOME'], 'STRAY' in os.environ)"
+        spec.write_text(
+            json.dumps(
+                {"cmd": [sys.executable, "-c", probe], "cwd": t, "env": {"HOME": "/h", "PATH": CLEAN_PATH}, **files}
+            )
+        )
+        saved = {k: os.environ.get(k) for k in ("ORCA_TERMINAL_HANDLE", "STRAY")}
+        os.environ.update(ORCA_TERMINAL_HANDLE="term_x", STRAY="1")
+        try:
+            cmd_launch(spec)
+        finally:
+            for k, v in saved.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        got = (Path(files["out"]).read_text().strip(), Path(files["exit"]).read_text())
+        if got != ("term_x /h False", "0"):
+            fails.append(f"launch: {got}")
         home, ws = cell / "home", cell / "ws"
         ma = home / ".claude/multiagent"
         bindings = (ma / "policy/bindings.yaml").read_text()
@@ -1976,6 +2142,8 @@ def selftest() -> int:
 
 
 def cmd_run(a: argparse.Namespace) -> int:
+    if any(TASKS[t].get("orca") for t in a.tasks.split(",")):
+        orca_ready()
     run_dir = RUNS / f"{datetime.now():%Y%m%d-%H%M%S}-{a.name}"
     run_dir.mkdir(parents=True)
     cells = [
@@ -2181,6 +2349,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("selftest")
+    sub.add_parser("launch", help="internal: run a session inside an Orca terminal").add_argument("spec", type=Path)
     r = sub.add_parser("run")
     r.add_argument("--arms", default="A0")
     r.add_argument("--models", default="opus")
@@ -2196,6 +2365,8 @@ def main() -> int:
     a = ap.parse_args()
     if a.cmd == "selftest":
         return selftest()
+    if a.cmd == "launch":
+        return cmd_launch(a.spec)
     if a.cmd == "run":
         return cmd_run(a)
     if a.cmd == "score":
