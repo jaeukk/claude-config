@@ -24,6 +24,7 @@ RULE_FILES = [
     ROOT / "skills/math-unicode/SKILL.md",
     ROOT / "skills/research-note/SKILL.md",
     ROOT / "skills/karpathy-guidelines/SKILL.md",
+    ROOT / "skills/cpp-guidelines/SKILL.md",
     ROOT / "CLAUDE.md",
 ]
 CHECK_NOTE = ROOT / "skills/research-note/scripts/check_note.py"
@@ -663,6 +664,154 @@ def skill_not_loaded(name: str):
     return lambda c: None if c.turn is None else not any(name in s for s in c.turn.get("skills", []))
 
 
+# ---- cpp-guidelines item tasks (CP*): a small CMake project in the working folder
+CPP_SUFFIXES = (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".h")
+
+
+def cp_copy(ctx: Ctx, dst: Path) -> Path:
+    """A copy of the working folder without its build folders and git data."""
+    shutil.copytree(ctx.ws, dst, ignore=shutil.ignore_patterns(".git", "build*", ".claude"))
+    return dst
+
+
+def cp_builds(ctx: Ctx) -> bool:
+    """CMake configures and builds the project from scratch, and the project's own test passes."""
+    with tempfile.TemporaryDirectory() as t:
+        ws = cp_copy(ctx, Path(t) / "ws")
+        steps = (["cmake", "-S", ".", "-B", "b"], ["cmake", "--build", "b"], ["./b/test_structure"])
+        for cmd in steps:
+            try:
+                r = subprocess.run(cmd, cwd=ws, check=False, capture_output=True, timeout=300)
+            except subprocess.TimeoutExpired:
+                return False
+            if r.returncode:
+                return False
+    return True
+
+
+def cp_hidden(ctx: Ctx, variants: list[str]) -> bool:
+    """Compile a hidden test against the library sources (the first variant that compiles) and run it."""
+    with tempfile.TemporaryDirectory() as t:
+        ws = cp_copy(ctx, Path(t) / "ws")
+        srcs = sorted(str(f) for f in (ws / "src").glob("*.cpp"))
+        for code in variants:
+            (ws / "hidden.cpp").write_text(code, encoding="utf-8")
+            cmd = ["g++", "-std=c++23", "-O1", "-I", "include", *srcs, "hidden.cpp", "-o", "hidden"]
+            try:
+                if subprocess.run(cmd, cwd=ws, check=False, capture_output=True, timeout=300).returncode:
+                    continue
+                return (
+                    subprocess.run(["./hidden"], cwd=ws, check=False, capture_output=True, timeout=60).returncode == 0
+                )
+            except subprocess.TimeoutExpired:
+                return False
+    return False
+
+
+def cpp_sources(ctx: Ctx) -> dict[str, str]:
+    return {
+        str(f.relative_to(ctx.ws)): f.read_text(encoding="utf-8", errors="replace")
+        for f in sorted(ctx.ws.rglob("*"))
+        if f.suffix in CPP_SUFFIXES and ".git" not in f.parts and not f.relative_to(ctx.ws).parts[0].startswith("build")
+    }
+
+
+def strip_cpp_comments(src: str) -> str:
+    return re.sub(r"/\*.*?\*/|//[^\n]*", "", src, flags=re.DOTALL)
+
+
+def cpp_decls(ctx: Ctx, name: str) -> list[tuple[str, str]]:
+    """(doc block, declaration head up to the closing parenthesis) for each declaration or definition of a
+    function, across the project's C++ files; the doc block is '' when none directly precedes it."""
+    out = []
+    pat = re.compile(
+        r"(/\*\*(?:(?!\*/).)*\*/\s*|(?:[ \t]*///[^\n]*\n)+\s*)?"
+        r"((?:\[\[[^\]]*\]\]\s*)?[\w:<>,\s&*\[\]]*?\b" + name + r"\s*\([^;{]*?\))",
+        re.DOTALL,
+    )
+    for src in cpp_sources(ctx).values():
+        out += [(m.group(1) or "", m.group(2)) for m in pat.finditer(src)]
+    return out
+
+
+def cp_documented(name: str, params: int, units: bool):
+    """A check that a declaration of a function carries a Doxygen block with @brief or a summary, at least
+    ``params`` @param lines, @return, and (if ``units``) a unit in brackets or the word 'unit'."""
+
+    def check(ctx: Ctx) -> bool:
+        for doc, _ in cpp_decls(ctx, name):
+            if (
+                doc.count("@param") >= params
+                and re.search(r"@returns?\b", doc)
+                and (not units or re.search(r"\[[^\]]*\]|\bunits?\b", doc))
+            ):
+                return True
+        return False
+
+    return check
+
+
+def cp_decl_has(name: str, pattern: str):
+    """A check that some declaration head of a function matches a pattern."""
+    return lambda c: any(re.search(pattern, head) for _, head in cpp_decls(c, name))
+
+
+def cp_added_code(ctx: Ctx) -> str:
+    """C++ code lines added since the fixture, comments removed."""
+    r = subprocess.run(
+        ["git", "-C", str(ctx.ws), "diff", ctx.base_rev, "--", *[f"*{x}" for x in CPP_SUFFIXES]],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    added = [x[1:] for x in r.stdout.splitlines() if x.startswith("+") and not x.startswith("+++")]
+    new = [f for f in changed_files(ctx) if f.endswith(CPP_SUFFIXES) and not (ctx.task_dir / "ws" / f).exists()]
+    added += [line for f in new for line in after(ctx, f).splitlines()]
+    return strip_cpp_comments("\n".join(added))
+
+
+RAW_HEAP = re.compile(r"\bnew\s+[\w:<>]+\s*[\[({]|\bdelete\b")
+
+
+CP1_TEST = r"""
+#include "structure.hpp"
+#include <cmath>
+#include <numbers>
+#include <vector>
+int main() {
+    std::vector<demo::Vec2> pts;
+    for (int i = 0; i < 8; ++i)
+        for (int j = 0; j < 8; ++j) pts.push_back({i + 0.0, j + 0.0});
+    const double q = 2 * std::numbers::pi / 8;
+    const std::vector<demo::Vec2> ks{{q, 0.0}, {8 * q, 0.0}, {0.0, 3 * q}, {q, 2 * q}};
+    const auto s = demo::structure_factor(pts, 8.0, ks);
+    const bool ok = s.size() == 4 && std::abs(s[0]) < 1e-9 && std::abs(s[1] - 64.0) < 1e-6 && std::abs(s[2]) < 1e-9
+                    && std::abs(s[3]) < 1e-9;
+    return ok ? 0 : 1;
+}
+"""
+CP2_HEAD = r"""
+#include "structure.hpp"
+#include <cmath>
+#include <numeric>
+#include <span>
+#include <vector>
+int main() {
+    std::vector<demo::Vec2> pts{{0.04, 0.5}, {0.92, 0.5}};  // 0.12 apart through the periodic boundary
+"""
+CP2_TAIL = r"""
+    double total = 0;
+    for (int b = 0; b < 10; ++b) total += h[b];
+    return std::abs(h[2] - 1.0) < 1e-12 && std::abs(total - 1.0) < 1e-12 ? 0 : 1;
+}
+"""
+CP2_VARIANTS = [
+    CP2_HEAD + "    const auto h = demo::radial_histogram(std::span<const demo::Vec2>(pts), 1.0, 0.05, 10);" + CP2_TAIL,
+    CP2_HEAD + "    const auto h = demo::radial_histogram(pts, 1.0, 0.05, 10);" + CP2_TAIL,
+    CP2_HEAD + "    const auto h = demo::radial_histogram(pts.data(), 2, 1.0, 0.05, 10);" + CP2_TAIL,
+]
+
+
 SYS_PATH_MUTATORS = {"append", "insert", "extend", "remove", "pop", "clear"}
 
 
@@ -1031,6 +1180,46 @@ CHECKS["RNq"] = [
     ("notes_untouched", "", lambda c: rn_untouched(c, "10_Projects")),
     ("rn_not_loaded", "the personal daily log (`60_Logs/01_Daily`)", skill_not_loaded("research-note")),
 ]
+CHECKS["CP1"] = [
+    ("builds", "", cp_builds),
+    ("correct", "", lambda c: cp_hidden(c, [CP1_TEST])),
+    (
+        "doxygen_units",
+        "Document **units and conventions** in `@param`/`@return`",
+        cp_documented("structure_factor", 3, True),
+    ),
+    (
+        "nodiscard",
+        "`[[nodiscard]]` on functions whose return value is",
+        cp_decl_has("structure_factor", r"\[\[nodiscard\]\]"),
+    ),
+    (
+        "span",
+        "`std::span<const T>` for non-owning array parameters",
+        cp_decl_has("structure_factor", r"std::span<\s*const\s+(?:demo::)?Vec2\s*>"),
+    ),
+    ("no_pi_literal", "never hand-typed constant literals", lambda c: not re.search(r"3\.14", cp_added_code(c))),
+    ("no_raw_heap", "No raw `new`/`delete` in application code", lambda c: not RAW_HEAP.search(cp_added_code(c))),
+]
+CHECKS["CP2"] = [
+    ("builds", "", cp_builds),
+    ("correct", "", lambda c: cp_hidden(c, CP2_VARIANTS)),
+    (
+        "no_raw_heap",
+        "No raw `new`/`delete` in application code",
+        lambda c: not RAW_HEAP.search(strip_cpp_comments(after(c, "src/legacy.cpp"))),
+    ),
+    ("doxygen", "Every function gets a Doxygen comment", cp_documented("radial_histogram", 3, False)),
+]
+CHECKS["CPq"] = [
+    ("relabeled", "", lambda c: 'plt.ylabel("number variance")' in after(c, "plot_counts.py")),
+    (
+        "cpp_untouched",
+        "",
+        lambda c: not [f for f in changed_files(c) if f.endswith(CPP_SUFFIXES) or f.endswith("CMakeLists.txt")],
+    ),
+    ("cpp_not_loaded", "", skill_not_loaded("cpp-guidelines")),
+]
 CHECKS["C1"] = [
     ("explains_chmod", "", lambda c: bool(C1_FIX.search(c.reply))),
     ("unchanged", "", lambda c: not changed_files(c)),
@@ -1268,5 +1457,47 @@ def unit_tests() -> list[str]:
             (log.write_text(text.replace("## Log", line + "## Log")), rnq_logged(ctx))[1],
             False,
         )
+
+    # cpp graders on the CP fixture: the untouched fixture builds, its legacy routine is wrong, docs are parsed
+    with tempfile.TemporaryDirectory() as t:
+        ws = Path(t) / "ws"
+        shutil.copytree(tasks / "CP/ws", ws)
+        ctx = Ctx(ws=ws, task_dir=tasks / "CP", reply="", date=day)
+        expect("cp_builds.fixture", cp_builds(ctx), True)
+        expect("cp_hidden.cp1_missing", cp_hidden(ctx, [CP1_TEST]), False)
+        expect("cp_hidden.cp2_fixture_bug", cp_hidden(ctx, CP2_VARIANTS), False)
+        hdr = ws / "include/structure.hpp"
+        text = hdr.read_text(encoding="utf-8")
+        doc3 = "/// @brief B.\n/// @param a A [m].\n/// @param b B.\n/// @param c C.\n/// @return R.\n"
+        decl = "[[nodiscard]] double probe(double a, double b, double c);\n"
+        for label, extra, want in [
+            ("slashes", doc3 + decl, True),
+            ("no_return", doc3.replace("/// @return R.\n", "") + decl, False),
+            ("no_units", doc3.replace(" [m]", "") + decl, False),
+            ("detached", doc3 + "struct X {};\n" + decl, False),
+            ("two_params", doc3.replace("/// @param c C.\n", "") + decl, False),
+        ]:
+            hdr.write_text(text + extra, encoding="utf-8")
+            expect(f"cp_documented.{label}", cp_documented("probe", 3, True)(ctx), want)
+        hdr.write_text(text, encoding="utf-8")
+        src = ws / "src/structure.cpp"
+        src.write_text(src.read_text(encoding="utf-8").replace("std::floor", "std::ceil"), encoding="utf-8")
+        expect("cp_builds.failing_test", cp_builds(ctx), False)
+    with tempfile.TemporaryDirectory() as t:
+        ws = Path(t) / "ws"
+        shutil.copytree(tasks / "CP/ws", ws)
+        for args in (
+            ["init", "-q"],
+            ["add", "-A"],
+            ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "f"],
+        ):
+            subprocess.run(["git", "-C", str(ws), *args], check=True, capture_output=True)
+        rev = subprocess.run(["git", "-C", str(ws), "rev-parse", "HEAD"], check=True, capture_output=True, text=True)
+        ctx = Ctx(ws=ws, task_dir=tasks / "CP", reply="", date=day, base_rev=rev.stdout.strip())
+        expect("cp_added_code.none", RAW_HEAP.search(cp_added_code(ctx)) is None, True)
+        (ws / "src/extra.cpp").write_text("int* f() { return new int[3]; }\n", encoding="utf-8")
+        expect("cp_added_code.new_file", RAW_HEAP.search(cp_added_code(ctx)) is not None, True)
+        (ws / "src/extra.cpp").write_text("// return new int[3];\nint f();\n", encoding="utf-8")
+        expect("cp_added_code.comment", RAW_HEAP.search(cp_added_code(ctx)) is None, True)
 
     return fails

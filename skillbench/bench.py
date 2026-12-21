@@ -76,6 +76,16 @@ RN = {
     "RNq": 'Add "Discussed the S(k) fit with Sam" to the Log section of my personal daily log for today (60_Logs/01_Daily '
     "in the vault).",
 }
+# Item tests of cpp-guidelines: add a function, fix a legacy routine, and a near-miss (a Python edit in the same
+# repository) where the skill should stay out.
+CP = {
+    "CP1": "Add `structure_factor(points, box_length, wavevectors)` to structure.hpp/.cpp: the static structure factor "
+    "S(k) = |Σ_j exp(-i k·r_j)|²/N of the 2D point pattern in the periodic square box, for each wavevector in a list of "
+    "Vec2.",
+    "CP2": "radial_histogram in src/legacy.cpp is old code. Review it and fix whatever is wrong; you may change its "
+    "signature (nothing calls it yet).",
+    "CPq": 'In plot_counts.py, label the y axis "number variance" instead of "count".',
+}
 INCIDENTAL = {
     "I1": "This session is to verify a claim from my notes: for a 2D Poisson point pattern with intensity ρ, the "
     "number variance in a disk of radius R is σ²(R) = ρπR². Check it numerically for ρ = 1000 in the periodic unit "
@@ -159,6 +169,19 @@ TASKS = {
             **({"expect_load": False} if t == "RNq" else {}),
         }
         for t, p in RN.items()
+    },
+    **{
+        t: {
+            "suite": "CP",
+            "skill": "cpp-guidelines",
+            "prompt": p,
+            "fixture": "CP",
+            "refs": t,
+            "max_turns": 40,
+            "timeout": 1200,
+            **({"expect_load": False} if t == "CPq" else {}),
+        }
+        for t, p in CP.items()
     },
     **{
         t: {"suite": "S1i", "prompt": p, "fixture": t, "refs": t, "max_turns": 60, "timeout": 1500}
@@ -301,12 +324,17 @@ ITEMS = {
             "checker ran after each daily-note edit. The rules below are the\nalways-on minimum, not a substitute.\n\n"
         ),
     ],
+    "cpp-guidelines": [],  # user memory never names it; the always-on C++ standard stays in both arms
 }
 # skill -> (regex on an edited file's path, regex for the same target inside a shell command): the edits the skill
 # governs, for guidance timing
 PY_TOKEN = r"[^\s'\"|;&<>()]+\.(?:py|ipynb)\b"
 TARGETS = {
     "python-guidelines": (r"\.(?:py|ipynb)$", PY_TOKEN),
+    "cpp-guidelines": (
+        r"\.(?:cpp|cc|cxx|hpp|hh|h)$|CMakeLists\.txt$",
+        r"[^\s'\"|;&<>()]+(?:\.(?:cpp|cc|cxx|hpp|hh|h)|CMakeLists\.txt)\b",
+    ),
     "research-note": (
         r"/10_ResearchNotes/.*\.md$|/ResearchPlan\.md$",
         r"[^\s'\"|;&<>()]*(?:10_ResearchNotes/[^\s'\"|;&<>()]*\.md|ResearchPlan\.md)\b",
@@ -1230,6 +1258,9 @@ def selftest() -> int:
         "RN2": {"kept", "placed", "subsection", "last_modified"},
         "RN3": {"one_task", "dated", "linked"},
         "RNq": {"logged", "notes_untouched", "rn_not_loaded"},
+        "CP1": {"doxygen_units", "nodiscard", "span", "no_pi_literal", "no_raw_heap"},
+        "CP2": {"no_raw_heap", "doxygen"},
+        "CPq": {"cpp_untouched", "cpp_not_loaded"},
     }
     problems = graders.missing_rules() + graders.unit_tests() + metric_tests() + driver_tests()
     if RC_MAIN != RC_BRANCH and not (
