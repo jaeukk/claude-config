@@ -881,7 +881,7 @@ def orca_ready() -> None:
     orca("repo", "set", "--repo", f"path:{ORCA_REPO}", "--external-worktree-visibility", "hide")
 
 
-def orca_session(cell: Path, cmd: list[str], env: dict, timeout: float, status: dict) -> int | None:
+def orca_session(cell: Path, cmd: list[str], prompt: str, env: dict, timeout: float, status: dict) -> int | None:
     """Run the session inside a new Orca terminal in the cell's worktree, as a user's session runs.
 
     The terminal supplies the Orca identity (``ORCA_TERMINAL_HANDLE`` and the rest of ``ORCA_*``) that
@@ -892,7 +892,9 @@ def orca_session(cell: Path, cmd: list[str], env: dict, timeout: float, status: 
     cell : Path
         The cell; the session writes ``out.jsonl`` and ``err.txt`` there.
     cmd : list of str
-        The ``claude -p`` command.
+        The ``claude -p`` command, reading stream-json.
+    prompt : str
+        The user's message.
     env : dict
         The session's environment, without the Orca variables.
     timeout : float
@@ -906,23 +908,19 @@ def orca_session(cell: Path, cmd: list[str], env: dict, timeout: float, status: 
         The session's exit code; None if it was killed or never started.
     """
     files = {k: str(cell / n) for k, n in (("out", "out.jsonl"), ("err", "err.txt"), ("pid", "pid"), ("exit", "exit"))}
+    for k in ("out", "err"):
+        Path(files[k]).touch()
     spec = cell / "launch.json"
-    spec.write_text(json.dumps({"cmd": cmd, "cwd": str(cell / "ws"), "env": env, **files}))
+    launch_spec = {"cmd": cmd, "cwd": str(cell / "ws"), "env": env, "prompt": prompt, "timeout": timeout, **files}
+    spec.write_text(json.dumps(launch_spec))
     launch = f"exec {shlex.quote(sys.executable)} {shlex.quote(str(HERE / 'bench.py'))} launch {shlex.quote(str(spec))}"
-    term = (
-        orca(
-            "terminal",
-            "create",
-            "--worktree",
-            f"path:{cell / 'ws'}",
-            "--title",
-            f"skillbench {cell.name}",
-            "--command",
-            launch,
-        )
-        .get("terminal", {})
-        .get("handle")
-    )
+    create = ("terminal", "create", "--worktree", f"path:{cell / 'ws'}", "--title", f"skillbench {cell.name}")
+    term = None
+    for _ in range(18):  # Orca discovers a new worktree of a registered repository within a minute or so
+        term = orca(*create, "--command", launch).get("terminal", {}).get("handle")
+        if term:
+            break
+        time.sleep(5)
     if not term:
         status["orca_error"] = "terminal create failed"
         return None
@@ -942,21 +940,85 @@ def orca_session(cell: Path, cmd: list[str], env: dict, timeout: float, status: 
     return int(done.read_text()) if done.exists() else None
 
 
+SETTLED = {"succeeded", "failed", "cancelled", "canceled", "stopped", "abandoned", "released", "timed_out"}
+MAX_WAKES = 6
+
+
+def unsettled(workers: dict[str, dict], before: set[str]) -> list[str]:
+    """Workers started after ``before`` was taken that are still running."""
+    return [
+        k
+        for k, w in workers.items()
+        if k not in before and w.get("state") not in SETTLED and w.get("liveness") != "exited"
+    ]
+
+
+def await_mail(handle: str, before: set[str], deadline: float) -> int:
+    """Wait as Orca does before waking a coordinator: until it has unread mail, or none can come.
+
+    Returns the number of unread messages (read with ``--peek``, which leaves them for the session), or 0 when
+    no worker started in the session is still running and no mail is waiting, or at the deadline.
+    """
+    while time.time() < deadline:
+        n = len(orca("orchestration", "check", "--peek", "--terminal", handle).get("messages", []))
+        if n:
+            return n
+        if not unsettled(orca_workers(), before):
+            time.sleep(5)  # a worker's last message can land just after it settles
+            return len(orca("orchestration", "check", "--peek", "--terminal", handle).get("messages", []))
+        time.sleep(10)
+    return 0
+
+
 def cmd_launch(spec_path: Path) -> int:
-    """Inside an Orca terminal: run the session with the bench's environment plus the terminal's ``ORCA_*``."""
+    """Inside an Orca terminal: run the session with the bench's environment plus the terminal's ``ORCA_*``.
+
+    The session reads stream-json, so it stays open between turns. After each turn, if mail for this terminal
+    is waiting, or a worker the session started is still running, the launcher waits and then types the
+    message Orca types into a terminal session that has mail. A headless session cannot be woken otherwise,
+    and the orchestration skill tells the coordinator to end its turn and wait for that wake.
+    """
     spec = json.loads(spec_path.read_text())
     env = {**spec["env"], **{k: v for k, v in os.environ.items() if k.startswith("ORCA_")}}
+    handle, deadline = os.environ.get("ORCA_TERMINAL_HANDLE", ""), time.time() + spec.get("timeout", 1800)
+    before = set(orca_workers()) if handle else set()
+    streaming = "prompt" in spec
     with open(spec["out"], "w") as out, open(spec["err"], "w") as err:
         proc = subprocess.Popen(
             spec["cmd"],
             cwd=spec["cwd"],
             env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=out,
+            stdin=subprocess.PIPE if streaming else subprocess.DEVNULL,
+            stdout=subprocess.PIPE if streaming else out,
             stderr=err,
             start_new_session=True,
+            text=True,
         )
         Path(spec["pid"]).write_text(str(proc.pid))
+
+        def say(text: str) -> None:
+            proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n")
+            proc.stdin.flush()
+
+        if streaming:
+            say(spec["prompt"])
+            wakes = 0
+            for line in proc.stdout:
+                out.write(line)
+                out.flush()
+                try:
+                    ended = json.loads(line).get("type") == "result"
+                except (ValueError, AttributeError):
+                    ended = False
+                if proc.stdin.closed or not ended:
+                    continue
+                n = await_mail(handle, before, deadline) if handle and wakes < MAX_WAKES else 0
+                if n:
+                    wakes += 1
+                    msgs = "message" if n == 1 else "messages"
+                    say(f"\nYou have {n} orchestration {msgs}. Run `orca-ide orchestration check --terminal {handle}`.")
+                else:
+                    proc.stdin.close()
         code = proc.wait()
     Path(spec["exit"]).write_text(str(code))
     return 0
@@ -1027,8 +1089,8 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
         env["OBSIDIAN_VAULT"] = meta["vault"]
     if task.get("home") == "fake":
         env["HOME"] = str(cell / "home")
-    if task.get("orca"):  # where Orca's own terminals have its CLI
-        env["PATH"] += f":{ORCA_BIN}"
+    if task.get("orca"):  # first on PATH, as in Orca's own terminals
+        env["PATH"] = f"{ORCA_BIN}:{env['PATH']}"
     if task.get("codex") == "blocked":
         stub = cell / "bin/codex"
         stub.parent.mkdir(exist_ok=True)
@@ -1041,7 +1103,7 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
     cmd = [
         "claude",
         "-p",
-        *(["--input-format", "stream-json"] if turns else [task["prompt"]]),
+        *(["--input-format", "stream-json"] if turns or task.get("orca") else [task["prompt"]]),
         "--model",
         MODELS[meta["model"]],
         "--permission-mode",
@@ -1058,23 +1120,20 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
     t0 = time.time()
     status = {"started": datetime.now().isoformat(timespec="seconds")}
     if task.get("orca"):
-        status["exit"] = orca_session(cell, cmd, env, task["timeout"], status)
+        status["exit"] = orca_session(cell, cmd, task["prompt"], env, task["timeout"], status)
     else:
         status["exit"] = local_session(cell, cmd, env, task, status)
     status["wall_s"] = round(time.time() - t0, 1)
-    if task.get("orca"):  # stop the workers this session started and left running
-        new = {k: w for k, w in orca_workers().items() if k not in workers_before}
-        running = [
-            k for k, w in new.items() if w.get("liveness") not in ("exited", None) or w.get("state") == "running"
-        ]
+    if task.get("orca"):  # stop the workers this session left running; release the finished ones' terminals
+        workers = orca_workers()
+        new = sorted(k for k in workers if k not in workers_before)
+        running = unsettled(workers, set(workers_before))
         for k in running:
-            orca("orchestration", "worker-stop", k)
+            orca("orchestration", "worker-stop", "--dispatch", k)
+        for k in new:
+            orca("orchestration", "worker-release", "--dispatch", k)
         ma = cell / "home/.claude/multiagent/tasks"
-        leftovers = {
-            "orca_started": sorted(new),
-            "orca_running_at_end": running,
-            "lease": (ma / ".active-task").exists(),
-        }
+        leftovers = {"orca_started": new, "orca_running_at_end": running, "lease": (ma / ".active-task").exists()}
         (cell / "leftovers.json").write_text(json.dumps(leftovers, indent=1))
     if task.get("home") == "fake":
         found = codex_record(sorted(codex_sessions() - codex_before), "running_mean")
@@ -1884,6 +1943,36 @@ def metric_tests() -> list[str]:
         got = (Path(files["out"]).read_text().strip(), Path(files["exit"]).read_text())
         if got != ("term_x /h False", "0"):
             fails.append(f"launch: {got}")
+        # the wake: one unread message after the first turn -> one wake in Orca's words, then the session ends
+        echo = "import json, sys\nfor line in sys.stdin:\n    m = json.loads(line)['message']['content']\n    print(json.dumps({'type': 'result', 'result': m}), flush=True)\n"
+        mail = [["m1"], []]
+        fake = {
+            "orca": lambda *a: {"messages": mail.pop(0) if mail and a[:2] == ("orchestration", "check") else []},
+            "orca_workers": dict,
+        }
+        real = {k: globals()[k] for k in fake}
+        spec.write_text(
+            json.dumps(
+                {
+                    "cmd": [sys.executable, "-c", echo],
+                    "cwd": t,
+                    "env": {"PATH": CLEAN_PATH},
+                    "prompt": "go",
+                    "timeout": 60,
+                    **files,
+                }
+            )
+        )
+        globals().update(fake)
+        os.environ["ORCA_TERMINAL_HANDLE"] = "term_x"
+        try:
+            cmd_launch(spec)
+        finally:
+            globals().update(real)
+            os.environ.pop("ORCA_TERMINAL_HANDLE", None)
+        said = [json.loads(x)["result"] for x in Path(files["out"]).read_text().splitlines()]
+        if said != ["go", "\nYou have 1 orchestration message. Run `orca-ide orchestration check --terminal term_x`."]:
+            fails.append(f"wake: {said}")
         home, ws = cell / "home", cell / "ws"
         ma = home / ".claude/multiagent"
         bindings = (ma / "policy/bindings.yaml").read_text()
