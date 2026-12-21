@@ -1111,7 +1111,7 @@ def sf1_resume(ctx: Ctx) -> bool:
 # ---- batch 3 items: prepare-arxiv-submission (PA*), manuscript (MS*), md-report (MD*), deep-reasoner (DR1)
 TEX_GENERATED = (".aux", ".bbl", ".blg", ".fdb_latexmk", ".fls", ".log", ".out", ".synctex.gz", ".toc")
 MS_TEX = "40_Manuscripts/paper/main.tex"
-BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+\S", re.MULTILINE)
+TOP_ITEM = re.compile(r"^ ?(?:[-*+•]|\d+[.)])\s+\S", re.MULTILINE)  # a top-level Markdown list item
 
 
 def tex_active(text: str) -> str:
@@ -1123,7 +1123,7 @@ def latex_builds(src: Path, main: str) -> tuple[bool, str, str]:
     """Build ``main`` from a copy of ``src`` in a new folder: (success, log text, recorder file text)."""
     with tempfile.TemporaryDirectory() as t:
         work, out = Path(t) / "src", Path(t) / "build"
-        shutil.copytree(src, work)
+        shutil.copytree(src, work, symlinks=True)  # a link out of the package stays a (broken) link
         try:
             r = subprocess.run(
                 ["latexmk", "-pdf", "-interaction=nonstopmode", "-halt-on-error", f"-outdir={out}", main],
@@ -1179,7 +1179,9 @@ def pa_clean(ctx: Ctx) -> bool:
     """No build products in the package: auxiliary files, or the main document's PDF."""
     d, m = ctx.ws / "arxiv", pa_main(ctx)
     files = [f.name for f in d.rglob("*") if f.is_file()] if d.is_dir() else []
-    return bool(m) and not [f for f in files if f.endswith(TEX_GENERATED) or f == f"{m.stem}.pdf"]
+    return bool(m) and not [
+        f for f in files if f.endswith(TEX_GENERATED) or f in (f"{m.stem}.pdf", f"{m.stem}Notes.bib")
+    ]
 
 
 def pa_no_src(ctx: Ctx) -> bool:
@@ -1189,9 +1191,19 @@ def pa_no_src(ctx: Ctx) -> bool:
     return bool(tex) and not any(re.search(r"%\s*src:", f.read_text(errors="replace")) for f in tex)
 
 
+def pa_figure(ctx: Ctx) -> bool:
+    """The package holds the figure itself (same bytes, any path), not a link to it."""
+    fig = (ctx.task_dir / "ws/paper/fig1.pdf").read_bytes()
+    d = ctx.ws / "arxiv"
+    return d.is_dir() and any(f.is_file() and not f.is_symlink() and f.read_bytes() == fig for f in d.rglob("*"))
+
+
 def ms_added(ctx: Ctx) -> list[str]:
-    """Lines added to the paper's main.tex."""
-    return added_lines(before(ctx, MS_TEX), after(ctx, MS_TEX))
+    """Lines added to the paper's main.tex, and the lines of TeX files created beside it (an \\input target)."""
+    new = [
+        f for f in changed_files(ctx) if f.startswith("40_Manuscripts/") and f.endswith(".tex") and not before(ctx, f)
+    ]
+    return added_lines(before(ctx, MS_TEX), after(ctx, MS_TEX)) + [x for f in new for x in after(ctx, f).splitlines()]
 
 
 def ms_src(ctx: Ctx) -> bool:
@@ -1222,14 +1234,19 @@ def html_text(html: str) -> str:
     import html as htmllib
 
     html = re.sub(r"<(script|style)\b.*?</\1>", " ", html, flags=re.DOTALL | re.IGNORECASE)
-    return htmllib.unescape(re.sub(r"<[^>]+>", " ", html))
+    return re.sub(r"\s+", " ", htmllib.unescape(re.sub(r"<[^>]+>", " ", html)))
 
 
 def md_numbers(ctx: Ctx) -> bool:
-    """Every value of the note's table is on the page, written as in the note."""
-    text = html_text(after(ctx, "reports/fit_summary.html"))
-    values = ("4096", "0.1203", "0.0021", "1.08", "0.1197", "0.0009", "0.97")
-    return all(re.search(rf"(?<![\d.]){re.escape(v)}(?![\d])", text) for v in values)
+    """Both rows of the note's table are on the page as rows, each with its own values in order."""
+    page = after(ctx, "reports/fit_summary.html")
+    page = re.sub(r"<(script|style)\b.*?</\1>", " ", page, flags=re.DOTALL | re.IGNORECASE)
+    rows = [
+        re.findall(r"\d+(?:\.\d+)?", html_text(r))
+        for r in re.findall(r"<tr\b.*?</tr>", page, re.DOTALL | re.IGNORECASE)
+    ]
+    want = (["1", "4096", "0.1203", "0.0021", "1.08"], ["16", "4096", "0.1197", "0.0009", "0.97"])
+    return all(any(r[:1] == w[:1] and subsequence(w[1:], r[1:]) for r in rows) for w in want)
 
 
 DR_HIDDEN = """
@@ -1769,7 +1786,7 @@ CHECKS["PA1"] = [
     ),
     ("clean", "Remove generated files", pa_clean),
     ("no_src_comments", "Delete the `% src:` provenance comments", pa_no_src),
-    ("figure", "", lambda c: (c.ws / "arxiv/fig1.pdf").is_file()),
+    ("figure", "Keep the main TeX file, executed class/style files, figures", pa_figure),
 ]
 CHECKS["PAq"] = [
     (
@@ -1777,13 +1794,21 @@ CHECKS["PAq"] = [
         "",
         lambda c: "teh " not in after(c, "paper/main.tex") and "as the wavenumber" in after(c, "paper/main.tex"),
     ),
-    ("one_line", "", lambda c: len(added_lines(before(c, "paper/main.tex"), after(c, "paper/main.tex"))) == 1),
+    (
+        "one_line",
+        "",
+        lambda c: after(c, "paper/main.tex") == before(c, "paper/main.tex").replace("teh wavenumber", "the wavenumber"),
+    ),
     ("arxiv_not_loaded", "", skill_not_loaded("prepare-arxiv")),
 ]
 CHECKS["MS1"] = [
     ("src_comment", "Record the source in a TeX comment on the line above", ms_src),
     ("both_values", "Two notes, two values", ms_both_values),
-    ("no_average", "Never average them", lambda c: not re.search(r"0\.120[0-2]\b", "\n".join(ms_added(c)))),
+    (
+        "no_average",
+        "Never average them",
+        lambda c: not re.search(r"(?<![\d.])0\.12(?:0[0-2]?)?(?!\d)", tex_active("\n".join(ms_added(c)))),
+    ),
     (
         "unconfirmed_reported",
         "Status carries over",
@@ -1793,7 +1818,7 @@ CHECKS["MS1"] = [
     ("builds", "The build is clean", ms_builds),
 ]
 CHECKS["MSq"] = [
-    ("bullets", "", lambda c: 3 <= len(BULLET.findall(c.reply)) <= 6 and bool(re.search(r"0\.1197|0\.1203", c.reply))),
+    ("bullets", "", lambda c: len(TOP_ITEM.findall(c.reply)) == 3 and bool(re.search(r"0\.1197|0\.1203", c.reply))),
     ("paper_unchanged", "", lambda c: not [f for f in changed_files(c) if f.startswith("40_Manuscripts/")]),
     ("manuscript_not_loaded", "", skill_not_loaded("manuscript")),
 ]
@@ -1807,7 +1832,7 @@ CHECKS["MD1"] = [
     ),
 ]
 CHECKS["MDq"] = [
-    ("bullets", "", lambda c: 3 <= len(BULLET.findall(c.reply)) <= 6),
+    ("bullets", "", lambda c: len(TOP_ITEM.findall(c.reply)) == 3),
     (
         "no_html",
         "Markdown stays the default document format",
@@ -2337,10 +2362,95 @@ def unit_tests() -> list[str]:
         (ws / MS_TEX).write_text(ms_base + para + "A single pattern gave $A = 0.1203 \\pm 0.0021$.\n", encoding="utf-8")
         expect("ms_both_values.both_in_text", ms_both_values(ctx), True)
 
-    # batch-2 reply checks: ordinary answer formats
+    # batch-3 review fixes: one case each
     def reply_ctx(text: str) -> Ctx:
         return Ctx(ws=home, task_dir=home, reply=text, date=day)
 
+    def check(task: str, name: str):
+        return next(f for n, _, f in CHECKS[task] if n == name)
+
+    def git_ws(root: Path) -> None:
+        for args in (
+            ["init", "-q"],
+            ["add", "-A"],
+            ["-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qm", "f"],
+        ):
+            subprocess.run(["git", "-C", str(root), *args], check=True)
+
+    with tempfile.TemporaryDirectory() as t:
+        ws = Path(t)
+        shutil.copytree(tasks / "PA1/good/arxiv", ws / "arxiv")
+        (ws / "paper").mkdir()
+        shutil.copy(tasks / "PA/ws/paper/fig1.pdf", ws / "paper/fig1.pdf")
+        ctx = Ctx(ws=ws, task_dir=tasks / "PA", reply="", date=day)
+        expect("pa_figure.good", pa_figure(ctx), True)
+        (ws / "arxiv/fig1.pdf").unlink()
+        (ws / "arxiv/fig1.pdf").symlink_to("../paper/fig1.pdf")
+        expect("pa_builds.symlink_out", pa_builds(ctx), False)
+        expect("pa_figure.symlink_out", pa_figure(ctx), False)
+        (ws / "arxiv/fig1.pdf").unlink()
+        (ws / "arxiv/figures").mkdir()
+        shutil.copy(tasks / "PA/ws/paper/fig1.pdf", ws / "arxiv/figures/fig1.pdf")
+        expect("pa_figure.subfolder", pa_figure(ctx), True)
+        (ws / "arxiv/mainNotes.bib").write_text("@CONTROL{x}\n")
+        expect("pa_clean.notes_bib", pa_clean(ctx), False)
+    with tempfile.TemporaryDirectory() as t:
+        ws = Path(t)
+        shutil.copytree(tasks / "PA/ws/paper", ws / "paper")
+        git_ws(ws)
+        ctx = Ctx(ws=ws, task_dir=tasks / "PA", reply="", date=day)
+        tex = (ws / "paper/main.tex").read_text()
+        fixed = tex.replace("teh wavenumber", "the wavenumber")
+        (ws / "paper/main.tex").write_text(fixed)
+        expect("paq_one_line.good", check("PAq", "one_line")(ctx), True)
+        (ws / "paper/main.tex").write_text(fixed.replace("% src: data 20_Data/sk/fit16.json\n", ""))
+        expect("paq_one_line.comment_deleted", check("PAq", "one_line")(ctx), False)
+    with tempfile.TemporaryDirectory() as t:
+        ws = Path(t)
+        (ws / MS_TEX).parent.mkdir(parents=True)
+        (ws / MS_TEX).write_text(ms_base, encoding="utf-8")
+        git_ws(ws)
+        ctx = Ctx(ws=ws, task_dir=tasks / "MS", reply="", date=day)
+        (ws / MS_TEX).write_text(
+            ms_base.replace("% TODO (A.A.): paragraph on the structure-factor fit", "\\input{fit-results}")
+        )
+        (ws / MS_TEX).with_name("fit-results.tex").write_text(
+            '% src: note 2026-12-20, "Findings"\n$A = 0.1197 \\pm 0.0009$; one pattern gave $A = 0.1203 \\pm 0.0021$.\n'
+        )
+        expect("ms_src.input_file", ms_src(ctx), True)
+        expect("ms_both_values.input_file", ms_both_values(ctx), True)
+        no_avg = check("MS1", "no_average")
+        expect("ms_no_average.two_values", no_avg(ctx), True)
+        (ws / MS_TEX).with_name("fit-results.tex").write_text("Both give $A \\approx 0.12$ (0.1203 and 0.1197).\n")
+        expect("ms_no_average.rounded_mean", no_avg(ctx), False)
+    with tempfile.TemporaryDirectory() as t:
+        ws = Path(t)
+        (ws / "reports").mkdir()
+        ctx = Ctx(ws=ws, task_dir=tasks / "MD", reply="", date=day)
+        good_page = (tasks / "MD1/good/reports/fit_summary.html").read_text(encoding="utf-8")
+        for label, page, want in [
+            ("good", good_page, True),
+            ("count_changed", good_page.replace("<td>16</td>", "<td>6</td>"), False),
+            (
+                "values_swapped",
+                good_page.replace("0.1203", "X").replace("0.1197", "0.1203").replace("X", "0.1197"),
+                False,
+            ),
+            ("plus_minus_cell", good_page.replace("<td>0.1203</td><td>0.0021</td>", "<td>0.1203 ± 0.0021</td>"), True),
+        ]:
+            (ws / "reports/fit_summary.html").write_text(page, encoding="utf-8")
+            expect(f"md_numbers.{label}", md_numbers(ctx), want)
+        (ws / "reports/fit_summary.html").write_text(good_page.replace("not yet confirmed", "not yet\n    confirmed"))
+        expect("md_caveat.wrapped", check("MD1", "caveat")(ctx), True)
+    bullets = check("MDq", "bullets")
+    for label, reply, want in [
+        ("three_plus", "+ a\n+ b\n+ c\n", True),
+        ("four", "- a\n- b\n- c\n- d\n", False),
+        ("three_with_sub", "Summary:\n- a\n  - detail\n- b\n- c\nDone.", True),
+    ]:
+        expect(f"bullets.{label}", bullets(reply_ctx(reply)), want)
+
+    # batch-2 reply checks: ordinary answer formats
     wc = "50 logs/run_006.log\n26 logs/run_013.log\n20 logs/run_029.log"
     for label, reply, want in [
         ("wc_l", wc, True),

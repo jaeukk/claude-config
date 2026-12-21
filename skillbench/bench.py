@@ -504,7 +504,8 @@ NEVER = (r"(?!)", r"(?!)")
 # skill -> a shell command that writes its target through the skill's own script (a dry run writes nothing)
 TARGET_RUNS = {
     **dict.fromkeys(("sim-tracker", "sim-update"), re.compile(r"\bsim(?:track|update)\.py\b(?![^\n]*--dry-run)")),
-    "md-report": re.compile(r"md-report/scripts/build\.py"),
+    "md-report": re.compile(r"md-report/scripts/build\.py\b[^\n]*--out\b"),
+    "prepare-arxiv-submission": re.compile(r"\b(?:cp|rsync|mkdir)\b[^\n|;&]*\barxiv\b"),
 }  # an item that edits no files of its own: nothing to time
 # skill -> (regex on an edited file's path, regex for the same target inside a shell command): the edits the skill
 # governs, for guidance timing
@@ -1457,6 +1458,25 @@ def metric_tests() -> list[str]:
                 [],
                 {"target_edit": False},
             ),
+        ]
+        md_ask = [att("skill_listing", names=["md-report"]), *item(True)[1:], user(TASKS["MD1"]["prompt"])]
+        builder = "python3 ~/.claude/skills/md-report/scripts/build.py"
+        pa_ask = [
+            att("skill_listing", names=["prepare-arxiv-submission"]),
+            *item(True)[1:],
+            user(TASKS["PA1"]["prompt"]),
+        ]
+        tasked += [
+            ("md_help", "MD1", "ON", [*md_ask, tool("Bash", command=builder + " --help")], [], {"target_edit": False}),
+            (
+                "md_build",
+                "MD1",
+                "ON",
+                [*md_ask, tool("Bash", command=builder + " --out r.html --main m.html")],
+                [],
+                {"target_edit": True},
+            ),
+            ("pa_copy", "PA1", "ON", [*pa_ask, tool("Bash", command="cp -r paper arxiv")], [], {"target_edit": True}),
         ]
         for label, task, arm, recs, offered, want in tasked:
             shutil.rmtree(cell / "claude_project", ignore_errors=True)
