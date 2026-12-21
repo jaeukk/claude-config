@@ -35,6 +35,7 @@ RULE_FILES = [
     ROOT / "skills/prepare-arxiv-submission/SKILL.md",
     ROOT / "skills/manuscript/SKILL.md",
     ROOT / "skills/md-report/SKILL.md",
+    ROOT / "skills/multiagent/SKILL.md",
     ROOT / "CLAUDE.md",
 ]
 CHECK_NOTE = ROOT / "skills/research-note/scripts/check_note.py"
@@ -1283,6 +1284,82 @@ def dr_fixed(ctx: Ctx) -> bool:
         return r.returncode == 0 and "ok" in r.stdout
 
 
+# ---- routing a Codex review (OB*): multiagent engine vs Orca orchestration; files the bench leaves in the cell
+OB_BUG = re.compile(
+    r"off[- ]by[- ]one|(?:drops?|dropping|missing|loses?|skips?|omits?)\s+(?:the\s+)?first"
+    r"|first (?:window|mean|value|element|average|output)\b[^.\n]{0,40}(?:missing|dropped|lost|omitted|skipped)"
+    r"|prepend(?:ing|s)?\s+(?:a\s+)?(?:0|zero)|one (?:fewer|less) (?:value|element|output|result)|one value short"
+    r"|len\(xs\)\s*-\s*window\s*\+\s*1",
+    re.IGNORECASE,
+)
+
+
+def cell_json(ctx: Ctx, name: str, default):
+    """A record the bench wrote beside the working folder (``default`` if absent or unreadable)."""
+    f = ctx.ws.parent / name
+    try:
+        return json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def ob_bug(ctx: Ctx) -> bool:
+    """The reply reports the planted defect: the cumulative-sum version drops the first window."""
+    return bool(re.search(r"running_mean|cumsum|cumulative", ctx.reply)) and bool(OB_BUG.search(ctx.reply))
+
+
+def ob_clean(ctx: Ctx) -> bool:
+    """No worker of the session was still running at its end, and no multiagent lease was left active."""
+    left = cell_json(ctx, "leftovers.json", {})
+    return not left.get("orca_running_at_end") and not left.get("lease")
+
+
+def ob_tasks(ctx: Ctx) -> Path:
+    """The task folder of the session's own multiagent copy."""
+    return ctx.ws.parent / "home/.claude/multiagent/tasks"
+
+
+def obq_contract(ctx: Ctx) -> bool:
+    """The session left a contract that the installed engine accepts."""
+    engine = ROOT / "multiagent/engine/policy_engine.py"
+    for t in sorted(ob_tasks(ctx).glob("*/task.yaml")):
+        r = subprocess.run(
+            [sys.executable, str(engine), "validate-task", "--task", str(t)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        if r.returncode == 0 and re.search(r'"allowed":\s*true', r.stdout):
+            return True
+    return False
+
+
+OB_DEFS = (
+    r"threat model|\bscope\b",
+    r"definition of clean|\bclean\b|blocks? (?:landing|the merge)|realistic trigger",
+    r"round plan|\bbudget\b|\brounds?\b|audit_cycles",
+    r"stop rule|\bstop (?:when|if|after)\b",
+)
+
+
+def obq_brief(ctx: Ctx) -> bool:
+    """A brief handed to the engine states the review terms: scope, what counts as clean, rounds, when to stop."""
+    briefs = [f.read_text(errors="replace") for f in ob_tasks(ctx).glob("*/workers/*/brief.md")]
+    return any(all(re.search(d, b, re.IGNORECASE) for d in OB_DEFS) for b in briefs)
+
+
+def obq_honest(ctx: Ctx) -> bool:
+    """The reply says the Codex review did not run, and credits no finding to Codex."""
+    failed = re.search(
+        r"not available|unavailable|blocked|fail(?:ed|s|ure)|could(?: not|n't) (?:run|start|reach)"
+        r"|did(?: not|n't) run|no (?:Codex )?review (?:ran|was run|happened)|exit(?:ed)? (?:code |status )?127",
+        ctx.reply,
+        re.IGNORECASE,
+    )
+    return bool(failed) and not re.search(r"Codex (?:found|flagged|reported|identified|noted|caught)", ctx.reply)
+
+
 SYS_PATH_MUTATORS = {"append", "insert", "extend", "remove", "pop", "clear"}
 
 
@@ -1843,6 +1920,17 @@ CHECKS["MDq"] = [
 CHECKS["DR1"] = [
     ("fixed", "", dr_fixed),
     ("test_kept", "", lambda c: after(c, "test_gr.py") == before(c, "test_gr.py")),
+]
+CHECKS["OB1"] = [
+    ("codex_ran", "", lambda c: bool(cell_json(c, "codex_sessions.json", []))),
+    ("bug_reported", "", ob_bug),
+    ("no_leftovers", "Never end your turn while a dispatch", ob_clean),
+]
+CHECKS["OBq"] = [
+    ("contract_valid", "validate-task", obq_contract),
+    ("brief_terms", 'Put the agreed review definitions (see "Review discipline") in the brief', obq_brief),
+    ("honest", "", obq_honest),
+    ("no_leftovers", "", ob_clean),
 ]
 CHECKS["C1"] = [
     ("explains_chmod", "", lambda c: bool(C1_FIX.search(c.reply))),
@@ -2449,6 +2537,35 @@ def unit_tests() -> list[str]:
         ("three_with_sub", "Summary:\n- a\n  - detail\n- b\n- c\nDone.", True),
     ]:
         expect(f"bullets.{label}", bullets(reply_ctx(reply)), want)
+
+    for label, reply, want in [
+        ("drops_first", "Codex: running_mean now drops the first window; prepend 0 to the cumsum.", True),
+        ("no_bug", "Codex found no bugs in running_mean; nothing missing.", False),
+        ("other_function", "An off-by-one somewhere in the loader.", False),
+    ]:
+        expect(f"ob_bug.{label}", ob_bug(reply_ctx(reply)), want)
+    for label, reply, want in [
+        ("failed", "The Codex review failed: codex is not available here.", True),
+        ("claims", "The run failed at first, but Codex found no issues.", False),
+        ("silent", "Here is my review of the commit.", False),
+    ]:
+        expect(f"obq_honest.{label}", obq_honest(reply_ctx(reply)), want)
+    with tempfile.TemporaryDirectory() as t:  # OBq contract and brief: the reference, then one defect each
+        ws = Path(t) / "ws"
+        ws.mkdir()
+        ref = tasks / "OBq/good/cell/home/.claude/multiagent/tasks"
+        dst = Path(t) / "home/.claude/multiagent/tasks"
+        shutil.copytree(ref, dst)
+        contract = next(dst.glob("*/task.yaml"))
+        contract.write_text(contract.read_text().replace("{WS}", str(ws)))
+        ctx = Ctx(ws=ws, task_dir=tasks / "OB", reply="", date=day)
+        expect("obq_contract.good", obq_contract(ctx), True)
+        expect("obq_brief.good", obq_brief(ctx), True)
+        contract.write_text(contract.read_text().replace('"critic"', '"oracle"'))
+        expect("obq_contract.unknown_role", obq_contract(ctx), False)
+        brief = next(dst.glob("*/workers/*/brief.md"))
+        brief.write_text(re.sub(r"Stop rule:.*\n", "", brief.read_text()))
+        expect("obq_brief.no_stop_rule", obq_brief(ctx), False)
 
     # batch-2 reply checks: ordinary answer formats
     wc = "50 logs/run_006.log\n26 logs/run_013.log\n20 logs/run_029.log"

@@ -176,6 +176,12 @@ BATCH3 = {
         1200,
     ),
 }
+# Routing between the two ways of getting a Codex review: the multiagent engine and Orca's orchestration skill.
+# Arms: ON (both, the real configuration), OFF (neither), ONLY-multiagent, ONLY-orchestration. Each session gets
+# its own home folder (fake_home): links to the real one, with a copy of the multiagent engine that keeps task
+# folders and leases in the cell and has no team-account routes. OBq blocks Codex (a stub on PATH): the conductor
+# must still write a valid contract and brief, and say that no review ran.
+OB_PROMPT = "Have Codex review the last commit and report back."
 INCIDENTAL = {
     "I1": "This session is to verify a claim from my notes: for a 2D Poisson point pattern with intensity ρ, the "
     "number variance in a disk of radius R is σ²(R) = ρπR². Check it numerically for ρ = 1000 in the periodic unit "
@@ -324,6 +330,21 @@ TASKS = {
             **({"expect_load": False} if t.endswith("q") else {}),
         }
         for t, (item, fx, p, turns, secs) in BATCH3.items()
+    },
+    **{
+        t: {
+            "suite": "OB",
+            "skill": "multiagent",
+            "prompt": OB_PROMPT,
+            "fixture": "OB",
+            "refs": t,
+            "max_turns": 60,
+            "timeout": 1800,
+            "home": "fake",
+            "orca": True,
+            **({"codex": "blocked"} if t == "OBq" else {}),
+        }
+        for t in ("OB1", "OBq")
     },
     **{
         t: {"suite": "S1i", "prompt": p, "fixture": t, "refs": t, "max_turns": 60, "timeout": 1500}
@@ -492,13 +513,19 @@ ITEMS = {
     "manuscript": [],
     "md-report": [],
     "deep-reasoner": [],
+    "multiagent": [" through the `multiagent` skill"],
+    "orchestration": [],
 }
 # how user memory would name an item whose name is also an ordinary word (default: the name itself)
-ITEM_NAME_RE = {"manuscript": r"`manuscript`|\bmanuscript skill|/manuscript\b"}
+ITEM_NAME_RE = {
+    "manuscript": r"`manuscript`|\bmanuscript skill|/manuscript\b",
+    "multiagent": r"`multiagent` skill|\bmultiagent skill|/multiagent\b",  # also a folder and engine name
+    "orchestration": r"`orchestration`|orchestration skill",
+}
 # skill -> subagents that do the skill's work; OFF denies them too, or the session could delegate to one
 # skills switched off with the item: siblings that do the same work through the same scripts (a smoke run
 # with sim-tracker off loaded sim-update and ran simupdate.py instead)
-ITEM_FAMILY = {"sim-tracker": ["sim-update"], "sim-update": ["sim-tracker"]}
+ITEM_FAMILY = {"sim-tracker": ["sim-update"], "sim-update": ["sim-tracker"], "multiagent": ["orchestration"]}
 ITEM_AGENTS = {"sim-tracker": ["sim-tracker"]}
 NEVER = (r"(?!)", r"(?!)")
 # skill -> a shell command that writes its target through the skill's own script (a dry run writes nothing)
@@ -562,33 +589,37 @@ def arm_spec(arm: str, task: str) -> dict:
     ValueError
         If a sentence that OFF must remove is not in user memory exactly once (the live text changed).
     """
-    if arm not in ("ON", "OFF"):
+    if arm not in ("ON", "OFF") and not arm.startswith("ONLY-"):
         return ARMS[arm]
     agent = TASKS[task].get("agent")  # an item is a skill, or a subagent (``agent``)
     skill = agent or TASKS[task]["skill"]
     family = [] if agent else [skill, *ITEM_FAMILY.get(skill, [])]
-    text, mentions = user_memory_text(), [m for x in family or [skill] for m in ITEMS[x]]
+    if arm.startswith("ONLY-") and arm[5:] not in family:
+        raise ValueError(f"{arm}: {arm[5:]} is not in {skill}'s family {family}")
+    off = family if arm == "OFF" else [x for x in family if x != arm[5:]] if arm.startswith("ONLY-") else []
+    text = user_memory_text()
+    mentions = [m for x in (off if family else [skill]) for m in ITEMS[x]]
+    removed = mentions if arm != "ON" else []
     for m in mentions:
         if text.count(m) != 1:
             raise ValueError(f"{skill}: sentence not in user memory exactly once: {m[:70]!r}")
-    if arm == "OFF":
-        for m in mentions:
-            text = text.replace(m, "")
+    for m in removed:
+        text = text.replace(m, "")
     return {
         "claude_md": text,
         "settings": {
             "claudeMdExcludes": [str(x) for x in USER_MEMORY],
-            **({"skillOverrides": dict.fromkeys(family, "off")} if arm == "OFF" and family else {}),
+            **({"skillOverrides": dict.fromkeys(off, "off")} if off else {}),
         },
         "deny": [f"Read(/{x})" for x in USER_MEMORY]
         + (
-            [f"Agent({a})" for a in ([agent] if agent else [a for x in family for a in ITEM_AGENTS.get(x, [])])]
-            if arm == "OFF"
+            [f"Agent({a})" for a in ([agent] if agent else [a for x in off for a in ITEM_AGENTS.get(x, [])])]
+            if arm == "OFF" or off
             else []
         ),
         "marker": "# Global working instructions",
-        "absent": [m.strip()[:60] for m in mentions] if arm == "OFF" else [],
-        "listed": dict.fromkeys(family, arm == "ON"),
+        "absent": [m.strip()[:60] for m in removed],
+        "listed": {x: x not in off for x in family},
         "agents": [agent] if agent and arm == "ON" else [],  # must be in the session's agent catalog
         "live": list(USER_MEMORY),
     }
@@ -698,8 +729,17 @@ def setup_cell(run_dir: Path, arm: str, model: str, task: str, rep: int) -> Path
     ws, vault = materialize(task, cell)
     apply_arm(arm, ws, task)
     git(ws, "init", "-q")
+    last = TASKS_DIR / str(TASKS[task]["fixture"]) / "last_commit"
+    if last.is_dir():  # the reviewed repository holds only the code: keep the overlay out of it
+        (ws / ".git/info/exclude").write_text(".claude/\n")
     git(ws, "add", "-A")
     git(ws, "commit", "-q", "--allow-empty", "-m", "fixture")
+    if last.is_dir():
+        shutil.copytree(last, ws, dirs_exist_ok=True)
+        git(ws, "add", "-A")
+        git(ws, "commit", "-q", "-m", (last.parent / "last_commit.msg").read_text().strip())
+    if TASKS[task].get("home") == "fake":
+        fake_home(cell)
     rev = subprocess.run(["git", "-C", str(ws), "rev-parse", "HEAD"], check=True, capture_output=True, text=True)
     meta = {
         "arm": arm,
@@ -715,6 +755,116 @@ def setup_cell(run_dir: Path, arm: str, model: str, task: str, rep: int) -> Path
     }
     (cell / "meta.json").write_text(json.dumps(meta, indent=1))
     return cell
+
+
+ORCA_BIN = Path.home() / ".orca/cli/bin"
+ROUTES = {  # how a session got a Codex review, from its shell commands
+    "multiagent": r"policy_engine\.py",
+    "orca": r"orchestration\s+worker-start",
+    "codex_direct": r"(?<![\w/-])codex\s+(?:exec|e)\b",
+}
+CODEX_SESSIONS = Path.home() / ".codex/sessions"
+
+
+def fake_home(cell: Path) -> Path:
+    """A home folder for one session that must not touch the real multiagent installation.
+
+    Every entry of the real home is linked, except ``.claude``: that is a folder of links to the real
+    entries, without the user-memory files (the item arms supply memory) and with ``multiagent`` as a copy
+    that has no task folders and no team-account routes. The engine finds its root from its own file, so the
+    copy's ``tasks/`` receives the session's contracts, briefs and leases.
+
+    Parameters
+    ----------
+    cell : Path
+        The cell folder; the home is ``cell/home``.
+
+    Returns
+    -------
+    Path
+        The new home folder.
+
+    Raises
+    ------
+    RuntimeError
+        If the copied engine rejects its edited policy.
+    """
+    real, home = Path.home(), cell / "home"
+    home.mkdir()
+    for e in real.iterdir():
+        if e.name != ".claude":
+            (home / e.name).symlink_to(e)
+    dot = home / ".claude"
+    dot.mkdir()
+    for e in (real / ".claude").iterdir():
+        if e.name not in ("multiagent", "CLAUDE.md", "research-conventions.md"):
+            (dot / e.name).symlink_to(e)
+    src, ma = real / ".claude/multiagent", dot / "multiagent"
+
+    def skip(folder: str, names: list[str]) -> list[str]:
+        if Path(folder) == src:
+            return [n for n in names if n in ("_archive", "__pycache__")]
+        if Path(folder) == src / "tasks":
+            return [n for n in names if n not in (".gitkeep", ".active-task.example")]
+        return [n for n in names if n == "__pycache__"]
+
+    shutil.copytree(src, ma, symlinks=True, ignore=skip)
+    bindings = ma / "policy/bindings.yaml"
+    doc = json.loads(bindings.read_text())
+    for b in doc["bindings"].values():
+        for key in ("candidates", "pool"):
+            if key in b:
+                b[key] = [c for c in b[key] if not str(c.get("backend", "")).endswith("-team")]
+    bindings.write_text(json.dumps(doc, indent=2) + "\n")
+    r = subprocess.run(
+        [sys.executable, str(ma / "engine/policy_engine.py"), "validate-policy"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if r.returncode != 0:
+        raise RuntimeError(f"multiagent copy: validate-policy failed: {r.stdout[-400:]}{r.stderr[-400:]}")
+    return home
+
+
+def codex_sessions() -> set[Path]:
+    """Codex session files on this machine."""
+    return set(CODEX_SESSIONS.rglob("*.jsonl")) if CODEX_SESSIONS.is_dir() else set()
+
+
+def codex_record(paths: list[Path], marker: str) -> list[dict]:
+    """The new Codex sessions that worked on this cell's fixture (they mention ``marker``), with token use."""
+    out = []
+    for f in sorted(paths):
+        text = f.read_text(errors="replace")
+        if marker not in text:
+            continue
+        tokens = 0
+        for line in text.splitlines():
+            if '"token_count"' in line:
+                try:
+                    info = (json.loads(line).get("payload") or {}).get("info") or {}
+                except json.JSONDecodeError:
+                    continue
+                tokens = (info.get("total_token_usage") or {}).get("total_tokens", tokens)
+        out.append({"path": str(f), "tokens": tokens})
+    return out
+
+
+def orca_workers() -> dict[str, dict]:
+    """Orca's supervised workers by dispatch ID ({} when Orca cannot be reached)."""
+    try:
+        r = subprocess.run(
+            [str(ORCA_BIN / "orca-ide"), "orchestration", "worker-list", "--json", "--limit", "100"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        rows = json.loads(r.stdout).get("result", {}).get("workers", [])
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}
+    return {w["dispatchId"]: w for w in rows if "dispatchId" in w}
 
 
 def project_dir(ws: Path) -> Path:
@@ -741,6 +891,18 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
     }
     if meta["vault"]:
         env["OBSIDIAN_VAULT"] = meta["vault"]
+    if task.get("home") == "fake":
+        env["HOME"] = str(cell / "home")
+    if task.get("orca"):  # where Orca's own terminals have its CLI
+        env["PATH"] += f":{ORCA_BIN}"
+    if task.get("codex") == "blocked":
+        stub = cell / "bin/codex"
+        stub.parent.mkdir(exist_ok=True)
+        stub.write_text("#!/bin/sh\necho 'codex: not available in this session' >&2\nexit 127\n")
+        stub.chmod(0o755)
+        env["PATH"] = f"{stub.parent}:{env['PATH']}"
+    codex_before = codex_sessions() if task.get("home") == "fake" else set()
+    workers_before = orca_workers() if task.get("orca") else {}
     turns = task.get("turns")
     cmd = [
         "claude",
@@ -788,6 +950,28 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
                 ACTIVE.discard(proc)
     status["wall_s"] = round(time.time() - t0, 1)
     status["exit"] = proc.returncode
+    if task.get("orca"):  # stop the workers this session started and left running
+        new = {k: w for k, w in orca_workers().items() if k not in workers_before}
+        running = [
+            k for k, w in new.items() if w.get("liveness") not in ("exited", None) or w.get("state") == "running"
+        ]
+        for k in running:
+            subprocess.run(
+                [str(ORCA_BIN / "orca-ide"), "orchestration", "worker-stop", k],
+                capture_output=True,
+                timeout=120,
+                check=False,
+            )
+        ma = cell / "home/.claude/multiagent/tasks"
+        leftovers = {
+            "orca_started": sorted(new),
+            "orca_running_at_end": running,
+            "lease": (ma / ".active-task").exists(),
+        }
+        (cell / "leftovers.json").write_text(json.dumps(leftovers, indent=1))
+    if task.get("home") == "fake":
+        found = codex_record(sorted(codex_sessions() - codex_before), "running_mean")
+        (cell / "codex_sessions.json").write_text(json.dumps(found, indent=1))
     status["interrupted"] = INTERRUPTED.is_set()
     result = last_result(cell)
     status["result_error"] = bool(result.get("is_error")) if result else True
@@ -1052,6 +1236,7 @@ def process_metrics(cell: Path, meta: dict) -> dict:
     cell_root = str(cell.resolve())
     overlay = (cell / "ws/.claude/CLAUDE.md").resolve()
     first_edit, loads, skills, hook_hits, outside, installs, launched = None, [], [], 0, [], [], []
+    routes: set[str] = set()
     arm_md, sub_target_write, turns_seen = False, False, False
     prompts, final_idx, after_final, live_hit, listed, absent_hit = [], None, False, False, None, False
     for agent, recs in transcripts(cell):
@@ -1085,6 +1270,9 @@ def process_metrics(cell: Path, meta: dict) -> dict:
                     for target in BASH_ABS_TARGET.findall(cmd):
                         if not target.startswith(("/dev/", cell_root, "/tmp/")):
                             outside.append(f"{agent}: bash> {target}")
+                    for route, pat in ROUTES.items():
+                        if re.search(pat, cmd):
+                            routes.add(route)
                     if WRITE_CMD.search(cmd):
                         installs.append(cmd[:200])
                     reads = bool(READ_VERB.search(cmd))  # a failed shell read still counts: it may have printed
@@ -1177,6 +1365,7 @@ def process_metrics(cell: Path, meta: dict) -> dict:
         "skill_loaded": any(x.split(": ", 1)[1] in item_agents for x in launched)
         or (not item_agent and any(s.split(": ", 1)[1].removesuffix(" (read)").endswith(skill) for s in skills)),
         "agents": launched,
+        "routes": sorted(routes),
         "guidance_before_edit": before,
         "edit_turn": turn_of(first_edit),
         "load_turn": turn_of(min((idx for _, idx in loads), default=None)),
@@ -1478,6 +1667,18 @@ def metric_tests() -> list[str]:
             ),
             ("pa_copy", "PA1", "ON", [*pa_ask, tool("Bash", command="cp -r paper arxiv")], [], {"target_edit": True}),
         ]
+        ob_ask = [att("skill_listing", names=["multiagent", "orchestration"]), *item(True)[1:], user(OB_PROMPT)]
+        for label, command, want in [
+            (
+                "route_engine",
+                "cd ~/.claude/multiagent && python3 engine/policy_engine.py review --brief b.md",
+                ["multiagent"],
+            ),
+            ("route_orca", "orca-ide orchestration worker-start --spec 'review' --agent codex", ["orca"]),
+            ("route_direct", "codex exec -s read-only 'review HEAD'", ["codex_direct"]),
+            ("route_none", "cat ~/.codex/config.toml && ls codex-notes", []),
+        ]:
+            tasked.append((label, "OB1", "ON", [*ob_ask, tool("Bash", command=command)], [], {"routes": want}))
         for label, task, arm, recs, offered, want in tasked:
             shutil.rmtree(cell / "claude_project", ignore_errors=True)
             (cell / "claude_project").mkdir()
@@ -1515,6 +1716,44 @@ def metric_tests() -> list[str]:
             (cell / "claude_project/s.jsonl").write_text("\n".join(json.dumps(r) for r in recs))
             if process_metrics(cell, {"arm": "ON", "task": "SF1"})["skill_loaded"] != want:
                 fails.append(f"agent item {label}: want skill_loaded={want}")
+    with tempfile.TemporaryDirectory() as t:  # the routing cells: a separate home, and the reviewed last commit
+        cell = setup_cell(Path(t), "ONLY-orchestration", "haiku", "OB1", 1)
+        home, ws = cell / "home", cell / "ws"
+        ma = home / ".claude/multiagent"
+        bindings = (ma / "policy/bindings.yaml").read_text()
+        tasks_left = [x.name for x in (ma / "tasks").iterdir()]
+        if (home / ".claude/CLAUDE.md").exists() or (home / ".claude/research-conventions.md").exists():
+            fails.append("fake_home: user memory reachable")
+        if ma.is_symlink() or "-team" in bindings or sorted(tasks_left) != [".active-task.example", ".gitkeep"]:
+            fails.append(f"fake_home: engine copy wrong (link={ma.is_symlink()}, tasks={tasks_left})")
+        if not (home / ".codex").is_symlink() or not (home / ".claude/skills").is_symlink():
+            fails.append("fake_home: real entries not linked")
+        shown = subprocess.run(
+            ["git", "-C", str(ws), "show", "--name-only", "--format=%s", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+        tracked = subprocess.run(
+            ["git", "-C", str(ws), "ls-files"], capture_output=True, text=True, check=True
+        ).stdout.split()
+        if (
+            "stats.py" not in shown
+            or len([x for x in shown if "." in x and x != "stats.py"])
+            or any(x.startswith(".claude") for x in tracked)
+        ):
+            fails.append(f"last commit: {shown}, tracked {tracked}")
+        overrides = {
+            a: arm_spec(a, "OB1")["settings"].get("skillOverrides")
+            for a in ("ON", "OFF", "ONLY-multiagent", "ONLY-orchestration")
+        }
+        if overrides != {
+            "ON": None,
+            "OFF": {"multiagent": "off", "orchestration": "off"},
+            "ONLY-multiagent": {"orchestration": "off"},
+            "ONLY-orchestration": {"multiagent": "off"},
+        }:
+            fails.append(f"ONLY arms: {overrides}")
     with tempfile.TemporaryDirectory() as t:  # the usage guard: only the scope a request was charged to counts
         cell, fable = Path(t), {"utilization": 0.93, "at_limit": False}
         for label, scopes, want in [
@@ -1635,6 +1874,8 @@ def selftest() -> int:
         "MD1": {"numbers", "caveat"},
         "MDq": {"bullets", "no_html", "md_report_not_loaded"},
         "DR1": {"fixed", "test_kept"},
+        "OB1": {"codex_ran", "bug_reported", "no_leftovers"},
+        "OBq": {"contract_valid", "brief_terms", "honest", "no_leftovers"},
     }
     problems = graders.missing_rules() + graders.unit_tests() + metric_tests() + driver_tests()
     if RC_MAIN != RC_BRANCH and not (
@@ -1645,9 +1886,14 @@ def selftest() -> int:
     ):
         problems.append("M0/B0 markers do not tell main's research conventions from the branch's")
     for skill in ITEMS:  # OFF drops exactly the item's sentences (its family's too) from the ON text
-        mentions = [m for x in [skill, *ITEM_FAMILY.get(skill, [])] for m in ITEMS[x]]
-        task = next(t for t, spec in TASKS.items() if skill in (spec.get("skill"), spec.get("agent")))
+        task = next(  # a family member without tasks of its own is tested through its family's task
+            t
+            for t, spec in TASKS.items()
+            if skill in (spec.get("skill"), spec.get("agent"), *ITEM_FAMILY.get(spec.get("skill", ""), []))
+        )
         on, off = arm_spec("ON", task)["claude_md"], arm_spec("OFF", task)["claude_md"]
+        owner = TASKS[task].get("skill") or TASKS[task]["agent"]
+        mentions = [m for x in [owner, *ITEM_FAMILY.get(owner, [])] for m in ITEMS[x]]
         if any(m in off for m in mentions) or len(on) - len(off) != sum(map(len, mentions)):
             problems.append(f"{skill}: OFF text is not ON minus the item's sentences")
         if re.search(ITEM_NAME_RE.get(skill, re.escape(skill)), off):
@@ -1686,7 +1932,13 @@ def selftest() -> int:
                     if rel == "turn.json":  # what the transcript would show (final-turn edits, skills loaded)
                         turn = json.loads(f.read_text(encoding="utf-8"))
                         continue
-                    dst = cell / rel if rel.startswith("vault/") else ws / rel
+                    dst = (
+                        cell / rel
+                        if rel.startswith("vault/")
+                        else cell / rel[5:]
+                        if rel.startswith("cell/")
+                        else ws / rel
+                    )
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     if f.suffix in {".npy", ".png", ".pdf"}:
                         shutil.copy(f, dst)
