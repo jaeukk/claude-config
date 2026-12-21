@@ -431,6 +431,9 @@ ITEMS = {
     "runner": [],
 }
 # skill -> subagents that do the skill's work; OFF denies them too, or the session could delegate to one
+# skills switched off with the item: siblings that do the same work through the same scripts (a smoke run
+# with sim-tracker off loaded sim-update and ran simupdate.py instead)
+ITEM_FAMILY = {"sim-tracker": ["sim-update"], "sim-update": ["sim-tracker"]}
 ITEM_AGENTS = {"sim-tracker": ["sim-tracker"]}
 NEVER = (r"(?!)", r"(?!)")
 # skill -> a shell command that writes its target through the skill's own script (a dry run writes nothing)
@@ -489,7 +492,8 @@ def arm_spec(arm: str, task: str) -> dict:
         return ARMS[arm]
     agent = TASKS[task].get("agent")  # an item is a skill, or a subagent (``agent``)
     skill = agent or TASKS[task]["skill"]
-    text, mentions = user_memory_text(), ITEMS[skill]
+    family = [] if agent else [skill, *ITEM_FAMILY.get(skill, [])]
+    text, mentions = user_memory_text(), [m for x in family or [skill] for m in ITEMS[x]]
     for m in mentions:
         if text.count(m) != 1:
             raise ValueError(f"{skill}: sentence not in user memory exactly once: {m[:70]!r}")
@@ -500,13 +504,17 @@ def arm_spec(arm: str, task: str) -> dict:
         "claude_md": text,
         "settings": {
             "claudeMdExcludes": [str(x) for x in USER_MEMORY],
-            **({"skillOverrides": {skill: "off"}} if arm == "OFF" and not agent else {}),
+            **({"skillOverrides": dict.fromkeys(family, "off")} if arm == "OFF" and family else {}),
         },
         "deny": [f"Read(/{x})" for x in USER_MEMORY]
-        + ([f"Agent({a})" for a in ([agent] if agent else ITEM_AGENTS.get(skill, []))] if arm == "OFF" else []),
+        + (
+            [f"Agent({a})" for a in ([agent] if agent else [a for x in family for a in ITEM_AGENTS.get(x, [])])]
+            if arm == "OFF"
+            else []
+        ),
         "marker": "# Global working instructions",
         "absent": [m.strip()[:60] for m in mentions] if arm == "OFF" else [],
-        "listed": {} if agent else {skill: arm == "ON"},
+        "listed": dict.fromkeys(family, arm == "ON"),
         "agents": [agent] if agent and arm == "ON" else [],  # must be in the session's agent catalog
         "live": list(USER_MEMORY),
     }
@@ -1536,7 +1544,8 @@ def selftest() -> int:
         and ARMS["B0"]["marker"] not in RC_MAIN
     ):
         problems.append("M0/B0 markers do not tell main's research conventions from the branch's")
-    for skill, mentions in ITEMS.items():  # OFF drops exactly the item's sentences from the ON text
+    for skill in ITEMS:  # OFF drops exactly the item's sentences (its family's too) from the ON text
+        mentions = [m for x in [skill, *ITEM_FAMILY.get(skill, [])] for m in ITEMS[x]]
         task = next(t for t, spec in TASKS.items() if skill in (spec.get("skill"), spec.get("agent")))
         on, off = arm_spec("ON", task)["claude_md"], arm_spec("OFF", task)["claude_md"]
         if any(m in off for m in mentions) or len(on) - len(off) != sum(map(len, mentions)):
