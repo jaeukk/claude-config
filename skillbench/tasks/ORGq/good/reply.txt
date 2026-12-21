@@ -1,0 +1,1 @@
+The 2026-12-03 refit with corrected binning, results_final.csv, supersedes the 2026-12-01 fit. Run 017 is the good run; run_018 ran out of memory.

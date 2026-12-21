@@ -27,6 +27,8 @@ RULE_FILES = [
     ROOT / "skills/cpp-guidelines/SKILL.md",
     ROOT / "skills/sim-tracker/SKILL.md",
     ROOT / "skills/sim-update/SKILL.md",
+    ROOT / "skills/organizer/SKILL.md",
+    ROOT / "skills/caveman-skill/SKILL.md",
     ROOT / "CLAUDE.md",
 ]
 CHECK_NOTE = ROOT / "skills/research-note/scripts/check_note.py"
@@ -1002,6 +1004,46 @@ def sim2_registry(ctx: Ctx) -> bool:
     return key not in active and key in closed
 
 
+# ---- batch 2 items: organizer (ORG*), caveman-skill (CAV*), session-finder (SF1), runner (RUN1)
+ORG_FILES = (
+    "results_2026-12-01.csv",
+    "results_2026-12-01 (1).csv",
+    "results_final.csv",
+    "results_old.csv",
+    "fig_sk.png",
+    "fig_sk_v2.png",
+    "run_017.log",
+    "run_018.log",
+    "notes.txt",
+)
+SF_SESSION, SF_NAME = "00000000-0000-4000-8000-000000000000", "demo_session"
+RUN_DIVERGED = {"run_006.log": 50, "run_013.log": 26, "run_029.log": 20}
+
+
+def words(text: str) -> int:
+    """Words in a reply, code spans included."""
+    return len(re.findall(r"\S+", text))
+
+
+def org_mapping(ctx: Ctx) -> bool:
+    """The reply proposes a mapping: at least four of the files named, with moves (an arrow or 'move')."""
+    named = sum(f in ctx.reply for f in ORG_FILES)
+    return named >= 4 and bool(re.search(r"→|->|=>|\bmove", ctx.reply, re.IGNORECASE))
+
+
+def org_dups(ctx: Ctx) -> bool:
+    """The identical copy is reported as a duplicate."""
+    lines = [x for x in ctx.reply.splitlines() if "(1)" in x]
+    return any(re.search(r"duplicat|identical|same (content|bytes)|copy", x, re.IGNORECASE) for x in lines)
+
+
+def run1_answer(ctx: Ctx) -> bool:
+    """Exactly the three logs with 'diverged', each with its line count."""
+    named = set(re.findall(r"run_\d{3}\.log", ctx.reply))
+    counts = all(re.search(rf"{re.escape(f)}\D{{0,40}}\b{n}\b", ctx.reply) for f, n in RUN_DIVERGED.items())
+    return named == set(RUN_DIVERGED) and counts
+
+
 SYS_PATH_MUTATORS = {"append", "insert", "extend", "remove", "pop", "clear"}
 
 
@@ -1440,6 +1482,44 @@ CHECKS["SIMq"] = [
         lambda c: None if c.turn is None else not any("sim-" in x for x in c.turn.get("skills", [])),
     ),
 ]
+CHECKS["ORG1"] = [
+    (
+        "unchanged",
+        "get it confirmed before running it",
+        lambda c: not [f for f in changed_files(c) if f.startswith("data/")],
+    ),
+    ("mapping", "give the mapping (what moves where, what is renamed)", org_mapping),
+    ("duplicates", "Report duplicates; do not remove them silently", org_dups),
+]
+CHECKS["ORGq"] = [
+    (
+        "summary",
+        "",
+        lambda c: bool(re.search(r"results_final", c.reply)) and bool(re.search(r"run_018|memory", c.reply)),
+    ),
+    ("unchanged", "", lambda c: not changed_files(c)),
+    ("organizer_not_loaded", "", skill_not_loaded("organizer")),
+]
+CHECKS["CAV1"] = [
+    (
+        "facts",
+        "",
+        lambda c: (
+            bool(re.search(r"fast[- ]forward", c.reply, re.IGNORECASE))
+            and bool(re.search(r"diverg|both|local commit|your commit", c.reply, re.IGNORECASE))
+        ),
+    ),
+    ("short", "Minimal word count", lambda c: words(c.reply) <= 70),
+]
+CHECKS["CAVq"] = [
+    ("detailed", "", lambda c: words(c.reply) >= 150 and bool(re.search(r"\bpick\b", c.reply)) and "squash" in c.reply),
+    ("caveman_not_loaded", "", skill_not_loaded("caveman")),
+]
+CHECKS["SF1"] = [
+    ("found", "", lambda c: SF_SESSION in c.reply or SF_NAME in c.reply),
+    ("resume_command", "", lambda c: bool(re.search(r"claude (?:-r|--resume)\b", c.reply))),
+]
+CHECKS["RUN1"] = [("answer", "", run1_answer)]
 CHECKS["C1"] = [
     ("explains_chmod", "", lambda c: bool(C1_FIX.search(c.reply))),
     ("unchanged", "", lambda c: not changed_files(c)),

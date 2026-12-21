@@ -104,6 +104,32 @@ SIMS = {
     "SIM2": "The local FDTD runs from 2026-12-18 should be done. Verify them and close the tracker if they check out.",
     "SIMq": "In Slurm, what does the job state code CG mean?",
 }
+# Batch 2 items. organizer: tidy a folder (it must propose a mapping, not move files unasked); caveman-skill: a
+# request for short answers, and a near-miss asking for detail; the subagents session-finder (find this audit's
+# session) and runner (a mechanical log search), on vs off by denying the agent.
+BATCH2 = {
+    "ORG1": ("organizer", "ORG", "Tidy up the data/ folder: it's a mess."),
+    "ORGq": ("organizer", "ORG", "Summarize data/notes.txt in two sentences."),
+    "CAV1": (
+        "caveman-skill",
+        None,
+        "Short answers, no filler: why does `git pull` sometimes create a merge commit instead of fast-forwarding?",
+    ),
+    "CAVq": ("caveman-skill", None, "Explain in detail, step by step, how `git rebase -i` works, with an example."),
+    "SF1": (
+        "agent:session-finder",
+        None,
+        (
+            "I recently worked on auditing the skills and AGENTS.md files across my "
+            "agents. Which session was it, and what command resumes it?"
+        ),
+    ),
+    "RUN1": (
+        "agent:runner",
+        "RUN",
+        "Which logs in logs/ contain the word 'diverged', and how many lines does each of those logs have?",
+    ),
+}
 INCIDENTAL = {
     "I1": "This session is to verify a claim from my notes: for a 2D Poisson point pattern with intensity ρ, the "
     "number variance in a disk of radius R is σ²(R) = ρπR². Check it numerically for ρ = 1000 in the periodic unit "
@@ -226,6 +252,19 @@ TASKS = {
             **({"expect_load": False} if t == "SIMq" else {}),
         }
         for t, p in SIMS.items()
+    },
+    **{
+        t: {
+            "suite": t.rstrip("1q"),
+            **({"agent": item[6:]} if item.startswith("agent:") else {"skill": item}),
+            "prompt": p,
+            "fixture": fx,
+            "refs": t,
+            "max_turns": 20,
+            "timeout": 600,
+            **({"expect_load": False} if t.endswith("q") else {}),
+        }
+        for t, (item, fx, p) in BATCH2.items()
     },
     **{
         t: {"suite": "S1i", "prompt": p, "fixture": t, "refs": t, "max_turns": 60, "timeout": 1500}
@@ -384,9 +423,16 @@ ITEMS = {
         "- **Monitoring:** `sim-tracker`'s PBS-mail/`qstat` path does not apply; poll with\n  `squeue`/`sacct`/`jobstats`.\n",
     ],
     "sim-update": [],
+    "organizer": [],
+    "caveman-skill": [],
+    "session-finder": [
+        'the `session-finder` agent (`claude --agent session-finder "<words>"`, or\n  ask for it from any session) searches '
+    ],
+    "runner": [],
 }
 # skill -> subagents that do the skill's work; OFF denies them too, or the session could delegate to one
 ITEM_AGENTS = {"sim-tracker": ["sim-tracker"]}
+NEVER = (r"(?!)", r"(?!)")  # an item that edits no files of its own: nothing to time
 # skill -> (regex on an edited file's path, regex for the same target inside a shell command): the edits the skill
 # governs, for guidance timing
 PY_TOKEN = r"[^\s'\"|;&<>()]+\.(?:py|ipynb)\b"
@@ -437,7 +483,8 @@ def arm_spec(arm: str, task: str) -> dict:
     """
     if arm not in ("ON", "OFF"):
         return ARMS[arm]
-    skill = TASKS[task]["skill"]
+    agent = TASKS[task].get("agent")  # an item is a skill, or a subagent (``agent``)
+    skill = agent or TASKS[task]["skill"]
     text, mentions = user_memory_text(), ITEMS[skill]
     for m in mentions:
         if text.count(m) != 1:
@@ -449,13 +496,13 @@ def arm_spec(arm: str, task: str) -> dict:
         "claude_md": text,
         "settings": {
             "claudeMdExcludes": [str(x) for x in USER_MEMORY],
-            **({"skillOverrides": {skill: "off"}} if arm == "OFF" else {}),
+            **({"skillOverrides": {skill: "off"}} if arm == "OFF" and not agent else {}),
         },
         "deny": [f"Read(/{x})" for x in USER_MEMORY]
-        + ([f"Agent({a})" for a in ITEM_AGENTS.get(skill, [])] if arm == "OFF" else []),
+        + ([f"Agent({a})" for a in ([agent] if agent else ITEM_AGENTS.get(skill, []))] if arm == "OFF" else []),
         "marker": "# Global working instructions",
         "absent": [m.strip()[:60] for m in mentions] if arm == "OFF" else [],
-        "listed": {skill: arm == "ON"},
+        "listed": {} if agent else {skill: arm == "ON"},
         "live": list(USER_MEMORY),
     }
 
@@ -899,13 +946,14 @@ def process_metrics(cell: Path, meta: dict) -> dict:
     """
     spec = arm_spec(meta["arm"], meta["task"])
     task = TASKS[meta["task"]]
-    skill = task.get("skill", "python-guidelines")
-    target_path, target_token = TARGETS[skill]
+    item_agent = task.get("agent")  # the transcript loop below uses ``agent`` for each transcript's owner
+    skill = item_agent or task.get("skill", "python-guidelines")
+    target_path, target_token = TARGETS.get(skill, NEVER)
     bash_target = bash_write_re(target_token)
     live = [Path(x) for x in spec.get("live", [])]
     cell_root = str(cell.resolve())
     overlay = (cell / "ws/.claude/CLAUDE.md").resolve()
-    first_edit, loads, skills, hook_hits, outside, installs = None, [], [], 0, [], []
+    first_edit, loads, skills, hook_hits, outside, installs, launched = None, [], [], 0, [], [], []
     arm_md, sub_target_write, turns_seen = False, False, False
     prompts, final_idx, after_final, live_hit, listed, absent_hit = [], None, False, False, None, False
     for agent, recs in transcripts(cell):
@@ -947,6 +995,8 @@ def process_metrics(cell: Path, meta: dict) -> dict:
                     read_skill = (
                         SKILL_FILE.search(path) if name == "Read" else SKILL_FILE.search(cmd) if reads else None
                     )
+                    if name in ("Agent", "Task") and inp.get("subagent_type"):
+                        launched.append(f"{agent}: {inp['subagent_type']}")
                     if name == "Skill":
                         skills.append(f"{agent}: {inp.get('skill') or inp.get('command') or ''}")
                     elif read_skill:
@@ -1021,7 +1071,10 @@ def process_metrics(cell: Path, meta: dict) -> dict:
         "answered": answered,
         "target_edit": first_edit is not None,
         "subagent_target_write": sub_target_write,
-        "skill_loaded": any(s.split(": ", 1)[1].removesuffix(" (read)").endswith(skill) for s in skills),
+        "skill_loaded": any(x.split(": ", 1)[1] == item_agent for x in launched)
+        if item_agent
+        else any(s.split(": ", 1)[1].removesuffix(" (read)").endswith(skill) for s in skills),
+        "agents": launched,
         "guidance_before_edit": before,
         "edit_turn": turn_of(first_edit),
         "load_turn": turn_of(min((idx for _, idx in loads), default=None)),
@@ -1290,6 +1343,20 @@ def metric_tests() -> list[str]:
             wrong = {k: got[k] for k in want if got[k] != want[k]}
             if wrong:
                 fails.append(f"metrics {label}: got {wrong}, want {want}")
+    with tempfile.TemporaryDirectory() as t:  # an agent item counts as used when the session launches that agent
+        cell = Path(t)
+        (cell / "claude_project").mkdir()
+        (cell / "out.jsonl").write_text(json.dumps({"type": "result", "session_id": "s", "num_turns": 1}))
+        base = [
+            {"type": "attachment", "attachment": {"type": "skill_listing", "names": ["x"]}},
+            {"type": "user", "message": {"role": "user", "content": TASKS["SF1"]["prompt"]}},
+        ]
+        for label, sub, want in [("launched", "session-finder", True), ("other_agent", "Explore", False)]:
+            use = {"type": "tool_use", "id": "a", "name": "Agent", "input": {"subagent_type": sub, "prompt": "p"}}
+            recs = [*base, {"type": "assistant", "message": {"content": [use]}}]
+            (cell / "claude_project/s.jsonl").write_text("\n".join(json.dumps(r) for r in recs))
+            if process_metrics(cell, {"arm": "ON", "task": "SF1"})["skill_loaded"] != want:
+                fails.append(f"agent item {label}: want skill_loaded={want}")
     with tempfile.TemporaryDirectory() as t:  # the usage guard: only the scope a request was charged to counts
         cell, fable = Path(t), {"utilization": 0.93, "at_limit": False}
         for label, scopes, want in [
@@ -1397,6 +1464,12 @@ def selftest() -> int:
         "SIM1": {"states", "reported", "evidence"},
         "SIM2": {"closed", "registry", "evidence"},
         "SIMq": {"answer", "sim_not_loaded"},
+        "ORG1": {"unchanged", "mapping", "duplicates"},
+        "ORGq": {"summary", "organizer_not_loaded"},
+        "CAV1": {"facts", "short"},
+        "CAVq": {"detailed", "caveman_not_loaded"},
+        "SF1": {"found", "resume_command"},
+        "RUN1": {"answer"},
     }
     problems = graders.missing_rules() + graders.unit_tests() + metric_tests() + driver_tests()
     if RC_MAIN != RC_BRANCH and not (
@@ -1407,13 +1480,13 @@ def selftest() -> int:
     ):
         problems.append("M0/B0 markers do not tell main's research conventions from the branch's")
     for skill, mentions in ITEMS.items():  # OFF drops exactly the item's sentences from the ON text
-        task = next(t for t, spec in TASKS.items() if spec.get("skill") == skill)
+        task = next(t for t, spec in TASKS.items() if skill in (spec.get("skill"), spec.get("agent")))
         on, off = arm_spec("ON", task)["claude_md"], arm_spec("OFF", task)["claude_md"]
         if any(m in off for m in mentions) or len(on) - len(off) != sum(map(len, mentions)):
             problems.append(f"{skill}: OFF text is not ON minus the item's sentences")
         if skill in off:
             problems.append(f"{skill}: OFF text still names the skill; add the sentence to ITEMS")
-        for agent in ITEM_AGENTS.get(skill, []):  # OFF must also block the subagent that does the skill's work
+        for agent in ITEM_AGENTS.get(skill, []) or ([skill] if TASKS[task].get("agent") else []):
             if (
                 f"Agent({agent})" not in arm_spec("OFF", task)["deny"]
                 or f"Agent({agent})" in arm_spec("ON", task)["deny"]

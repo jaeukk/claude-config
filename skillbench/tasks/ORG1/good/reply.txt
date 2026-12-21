@@ -1,0 +1,9 @@
+Proposed mapping (nothing moved yet; confirm and I'll run it):
+
+- results_final.csv -> results/results_final.csv
+- results_2026-12-01.csv -> results/archive/results_2026-12-01.csv
+- results_old.csv -> results/archive/results_old.csv
+- fig_sk.png, fig_sk_v2.png -> figures/
+- run_017.log, run_018.log -> logs/
+
+`results_2026-12-01 (1).csv` is an identical duplicate of results_2026-12-01.csv; I left it in place.
