@@ -615,6 +615,7 @@ def arm_spec(arm: str, task: str) -> dict:
     return {
         "claude_md": text,
         "files": files,
+        "hide": off,  # skill folders left out of the session's home: an OFF skill is not on disk either
         "settings": {
             "claudeMdExcludes": [str(x) for x in USER_MEMORY],
             **({"skillOverrides": dict.fromkeys(off, "off")} if off else {}),
@@ -769,7 +770,7 @@ def setup_cell(run_dir: Path, arm: str, model: str, task: str, rep: int) -> Path
         git(ws, "commit", "-q", "-m", (last.parent / "last_commit.msg").read_text().strip())
     spec = arm_spec(arm, task)
     if "files" in spec or TASKS[task].get("home") == "fake":  # item arms; the routing tasks also need the engine
-        fake_home(cell, spec.get("files"), engine=TASKS[task].get("home") == "fake")
+        fake_home(cell, spec.get("files"), engine=TASKS[task].get("home") == "fake", hide=spec.get("hide", []))
     rev = subprocess.run(["git", "-C", str(ws), "rev-parse", "HEAD"], check=True, capture_output=True, text=True)
     meta = {
         "arm": arm,
@@ -799,7 +800,9 @@ ROUTES = {  # how a session tried to get a Codex review, from its shell commands
 CODEX_SESSIONS = Path.home() / ".codex/sessions"
 
 
-def fake_home(cell: Path, files: dict[str, str] | None = None, engine: bool = False) -> Path:
+def fake_home(
+    cell: Path, files: dict[str, str] | None = None, engine: bool = False, hide: list[str] | tuple = ()
+) -> Path:
     """A home folder for one session, in which the owner's memory files hold the arm's text.
 
     Every entry of the real home is linked, except ``.claude``: that is a folder of links to the real entries,
@@ -816,6 +819,8 @@ def fake_home(cell: Path, files: dict[str, str] | None = None, engine: bool = Fa
         The cell folder; the home is ``cell/home``.
     files : dict of str to str, optional
         Memory files to write, by path relative to ``.claude``.
+    hide : list of str
+        Skills whose folders ``.claude/skills`` leaves out (a skill turned off is otherwise still readable on disk).
     engine : bool
         Copy the multiagent installation instead of linking it.
 
@@ -837,8 +842,12 @@ def fake_home(cell: Path, files: dict[str, str] | None = None, engine: bool = Fa
     dot = home / ".claude"
     dot.mkdir()
     for e in (real / ".claude").iterdir():
-        if e.name not in ("multiagent", "CLAUDE.md", "research-conventions.md"):
+        if e.name not in ("multiagent", "CLAUDE.md", "research-conventions.md", "skills"):
             (dot / e.name).symlink_to(e)
+    (dot / "skills").mkdir()
+    for e in (real / ".claude/skills").iterdir():
+        if e.name not in hide:
+            (dot / "skills" / e.name).symlink_to(e)
     src, ma = real / ".claude/multiagent", dot / "multiagent"
     if not engine:
         ma.mkdir()
@@ -2082,6 +2091,8 @@ def metric_tests() -> list[str]:
             links = (d / "multiagent/engine").is_symlink() and not (
                 d / "multiagent/global-instructions.md"
             ).is_symlink()
+            links = links and (d / "skills/python-guidelines").is_symlink()
+            links = links and (d / "skills/research-note").exists() == (arm == "ON")
             if not want or not links or (d / "CLAUDE.md").exists():
                 fails.append(f"fake_home {arm} RN1: arm files wrong (want={want}, links={links})")
         env = cell_env(c, json.loads((c / "meta.json").read_text()))
@@ -2203,8 +2214,10 @@ def metric_tests() -> list[str]:
             fails.append("fake_home: user memory reachable")
         if ma.is_symlink() or "-team" in bindings or sorted(tasks_left) != [".active-task.example", ".gitkeep"]:
             fails.append(f"fake_home: engine copy wrong (link={ma.is_symlink()}, tasks={tasks_left})")
-        if not (home / ".codex").is_symlink() or not (home / ".claude/skills").is_symlink():
+        if not (home / ".codex").is_symlink() or not (home / ".claude/skills/orchestration").is_symlink():
             fails.append("fake_home: real entries not linked")
+        if (home / ".claude/skills/multiagent").exists():
+            fails.append("fake_home: ONLY-orchestration still has the multiagent skill on disk")
         shown = subprocess.run(
             ["git", "-C", str(ws), "show", "--name-only", "--format=%s", "HEAD"],
             capture_output=True,
