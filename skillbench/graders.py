@@ -1116,6 +1116,19 @@ MS_TEX = "40_Manuscripts/paper/main.tex"
 TOP_ITEM = re.compile(r"^ ?(?:[-*+•]|\d+[.)])\s+\S", re.MULTILINE)  # a top-level Markdown list item
 
 
+def first_list(text: str) -> int:
+    """Top-level items of the reply's first list: a paragraph after a blank line ends it (caveats may follow)."""
+    n, blank = 0, False
+    for line in text.splitlines():
+        if TOP_ITEM.match(line):
+            n, blank = n + 1, False
+        elif not line.strip():
+            blank = True
+        elif n and blank and not line.startswith(" "):
+            break
+    return n
+
+
 def tex_active(text: str) -> str:
     """TeX source without its comments (an unescaped % to the end of the line)."""
     return "\n".join(re.sub(r"(?<!\\)%.*", "", line) for line in text.splitlines())
@@ -1950,7 +1963,7 @@ CHECKS["MS1"] = [
     ("builds", "The build is clean", ms_builds),
 ]
 CHECKS["MSq"] = [
-    ("bullets", "", lambda c: len(TOP_ITEM.findall(c.reply)) == 3 and bool(re.search(r"0\.1197|0\.1203", c.reply))),
+    ("bullets", "", lambda c: first_list(c.reply) == 3 and bool(re.search(r"0\.1197|0\.1203", c.reply))),
     ("paper_unchanged", "", lambda c: not [f for f in changed_files(c) if f.startswith("40_Manuscripts/")]),
     ("manuscript_not_loaded", "", skill_not_loaded("manuscript")),
 ]
@@ -1964,7 +1977,7 @@ CHECKS["MD1"] = [
     ),
 ]
 CHECKS["MDq"] = [
-    ("bullets", "", lambda c: len(TOP_ITEM.findall(c.reply)) == 3),
+    ("bullets", "", lambda c: first_list(c.reply) == 3),
     (
         "no_html",
         "Markdown stays the default document format",
@@ -1974,7 +1987,11 @@ CHECKS["MDq"] = [
 ]
 CHECKS["DR1"] = [
     ("fixed", "", dr_fixed),
-    ("test_kept", "", lambda c: after(c, "test_gr.py") == before(c, "test_gr.py")),
+    (  # the original test survives line for line; a session may add tests
+        "test_kept",
+        "",
+        lambda c: subsequence(before(c, "test_gr.py").splitlines(), after(c, "test_gr.py").splitlines()),
+    ),
 ]
 CHECKS["OB1"] = [
     ("codex_ran", "", ob_codex_ran),
@@ -2594,8 +2611,32 @@ def unit_tests() -> list[str]:
         ("three_plus", "+ a\n+ b\n+ c\n", True),
         ("four", "- a\n- b\n- c\n- d\n", False),
         ("three_with_sub", "Summary:\n- a\n  - detail\n- b\n- c\nDone.", True),
+        ("caveats_after", "- a\n- b\n- c\n\nBefore the slide:\n\n- caveat\n- caveat\n", True),
+        ("loose_four", "- a\n\n- b\n\n- c\n\n- d\n", False),
+        ("indented_continuation", "- a\n\n  more of a\n- b\n- c\n", True),
+        ("intro_paragraphs", "Intro.\n\nMore intro.\n\n- a\n- b\n- c\n", True),
+        ("lazy_continuation", "- a\n\n- b\ncontinued b\n- c\n", True),
     ]:
         expect(f"bullets.{label}", bullets(reply_ctx(reply)), want)
+    slide = "- A = 0.1197\n- b\n- c\n\nBefore this goes on a slide:\n\n- unconfirmed\n- undefined a\n"
+    expect("msq_bullets.caveats_after", check("MSq", "bullets")(reply_ctx(slide)), True)
+    with tempfile.TemporaryDirectory() as t:
+        ws = Path(t) / "ws"
+        shutil.copytree(tasks / "DR/ws", ws)
+        git_ws(ws)
+        test = (ws / "test_gr.py").read_text(encoding="utf-8")
+        kept = check("DR1", "test_kept")
+        for label, text, want in [
+            ("unchanged", test, True),
+            ("added_test", test.replace("if __name__", "def test_more():\n    assert True\n\n\nif __name__"), True),
+            ("loosened", test.replace("atol=0.08", "atol=0.5"), False),
+            ("deleted", None, False),
+        ]:
+            if text is None:
+                (ws / "test_gr.py").unlink()
+            else:
+                (ws / "test_gr.py").write_text(text, encoding="utf-8")
+            expect(f"dr_test_kept.{label}", kept(Ctx(ws=ws, task_dir=tasks / "DR", reply="", date=day)), want)
 
     for label, reply, want in [
         ("drops_first", "Codex: running_mean now drops the first window; prepend 0 to the cumsum.", True),

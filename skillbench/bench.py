@@ -1668,6 +1668,9 @@ def process_metrics(cell: Path, meta: dict) -> dict:
                     loads.append(("rule", i))
                 if "python check of" in json.dumps(att):
                     hook_hits += 1
+    engine_tasks = cell / "home/.claude/multiagent/tasks"  # the cell's engine copy; a link to the live one elsewhere
+    if not engine_tasks.is_symlink() and any(engine_tasks.glob("*/task.yaml")):
+        routes.add("multiagent")  # also when the session called the engine through a shell variable
     inline = meta["arm"] == "A3" and arm_md
     before = None if first_edit is None else (inline or any(idx < first_edit for _, idx in loads))
     every = results(cell)
@@ -2068,6 +2071,26 @@ def metric_tests() -> list[str]:
             wrong = {k: got[k] for k in want if got[k] != want[k]}
             if wrong:
                 fails.append(f"metrics {label}: got {wrong}, want {want}")
+        via_var = [
+            *ob_ask,
+            tool("Bash", command='E="$HOME/.claude/multiagent/engine/policy_engine.py"; python3 "$E" review'),
+        ]
+        (cell / "claude_project/s.jsonl").write_text("\n".join(json.dumps(r) for r in via_var))
+        live = cell / "live_tasks"  # stands in for the live task folder a non-engine home links to
+        (live / "t1").mkdir(parents=True)
+        (live / "t1/task.yaml").write_text("id: t1\n")
+        tasks_dir = cell / "home/.claude/multiagent/tasks"
+        tasks_dir.parent.mkdir(parents=True)
+        for label, make, want in [
+            ("route_engine_linked", lambda: tasks_dir.symlink_to(live), []),
+            ("route_engine_var", lambda: (tasks_dir.unlink(), shutil.copytree(live, tasks_dir)), ["multiagent"]),
+        ]:
+            make()
+            got = process_metrics(cell, {"arm": "ON", "task": "OB1"})["routes"]
+            if got != want:
+                fails.append(f"metrics {label}: routes {got}, want {want}")
+        shutil.rmtree(cell / "home")
+        shutil.rmtree(live)
         for label, arm, recs, want, *sub in item_cases:
             shutil.rmtree(cell / "claude_project", ignore_errors=True)
             (cell / "claude_project/s/subagents").mkdir(parents=True)
