@@ -20,8 +20,7 @@ set -euo pipefail
 
 SRC="$HOME/.claude/skills"
 
-# Codex: no karpathy-guidelines (generic coding behavior Codex needs no skill for);
-# math-unicode reaches Codex through ~/.agents/skills below.
+# Codex: no karpathy-guidelines (generic coding behavior Codex needs no skill for).
 CODEX=(caveman-skill cpp-guidelines finding-unknowns manuscript md-report multiagent organizer
        prepare-arxiv-submission python-guidelines research-note sim-tracker sim-update
        zotero-obsidian-sync)
@@ -30,7 +29,7 @@ CODEX=(caveman-skill cpp-guidelines finding-unknowns manuscript md-report multia
 # computer-use, orca-cli and orchestration are Orca's skills, linked into ~/.claude/skills from
 # ~/.agents/skills on a machine that runs Orca; drop them from this list on one that does not.
 AGY=(caveman-skill computer-use cpp-guidelines finding-unknowns karpathy-guidelines manuscript
-     math-unicode md-report orca-cli orchestration organizer prepare-arxiv-submission
+     md-report orca-cli orchestration organizer prepare-arxiv-submission
      python-guidelines research-note sim-tracker sim-update zotero-obsidian-sync)
 
 status=0
@@ -60,10 +59,6 @@ if [ -d "$HOME/.codex" ]; then
       rm "$l"; echo "removed link $l"
     fi
   done
-fi
-
-if [ -d "$HOME/.agents/skills" ]; then
-  link "$SRC/math-unicode" "$HOME/.agents/skills/math-unicode"
 fi
 
 if [ -d "$HOME/.gemini/config" ]; then
