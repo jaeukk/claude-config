@@ -418,8 +418,8 @@ MATH_LINE = """# Always-on rules
 """
 
 
-def _hook_settings() -> dict:
-    cmd = f"python3 {ROOT / 'hooks/python-check.py'}"
+def _hook_settings(script: str = "python-check.py") -> dict:
+    cmd = f"python3 {ROOT / 'hooks' / script}"
     return {
         "hooks": {
             "PostToolUse": [{"matcher": "Write|Edit|MultiEdit|Bash", "hooks": [{"type": "command", "command": cmd}]}]
@@ -609,6 +609,8 @@ TARGETS = {
 def task_prompt(task: str, arm: str) -> str:
     """The prompt a cell's session gets: the task's own, plus the instruction to use the item in arm USE."""
     t = TASKS[task]
+    if arm.startswith("BUSY"):  # another skill is already loaded, as in most real sessions
+        return f"/caveman-skill {t['prompt']}"
     if arm != "USE":
         return t["prompt"]
     kind = "agent" if "agent" in t else "skill"
@@ -633,7 +635,8 @@ def user_memory_text() -> str:
 def arm_spec(arm: str, task: str) -> dict:
     """The overlay of an arm for a task: ARMS[arm], or an item arm (ON, OFF) built for the task's skill.
 
-    USE is ON; its prompt also tells the session to use the item (``task_prompt``).
+    USE is ON; its prompt also tells the session to use the item (``task_prompt``). BUSY is ON with a prompt
+    that loads caveman-skill first; BUSYH adds the guideline-trigger hook to it. NEW is ON with a candidate skill.
 
     Raises
     ------
@@ -644,7 +647,10 @@ def arm_spec(arm: str, task: str) -> dict:
         spec, name = arm_spec("ON", task), TASKS[task]["skill"]
         text = (HERE / f"candidates/{name}.md").read_text(encoding="utf-8")
         return {**spec, "hide": [name], "files": {**spec["files"], f"skills/{name}/SKILL.md": text}}
-    arm = "ON" if arm == "USE" else arm
+    if arm == "BUSYH":  # BUSY with the reminder hook
+        spec = arm_spec("ON", task)
+        return {**spec, "settings": {**spec["settings"], **_hook_settings("guideline-trigger.py")}}
+    arm = "ON" if arm in ("USE", "BUSY") else arm
     if arm not in ("ON", "OFF") and not arm.startswith("ONLY-"):
         return ARMS[arm]
     agent = TASKS[task].get("agent")  # an item is a skill, or a subagent (``agent``)
