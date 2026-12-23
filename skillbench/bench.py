@@ -659,6 +659,8 @@ def task_prompt(task: str, arm: str) -> str:
         return t["prompt"] + batch6.SUFFIX.get(arm, "")
     if arm.startswith("BUSY"):  # a coding-advice skill is loaded first, after which the language guideline is not
         return t["prompt"] + batch5.FORCE["skill"].format(item="karpathy-guidelines")
+    if arm == "GEN":  # the item is off; a plain subagent on a cheaper model does the work
+        return t["prompt"] + "\n\nUse one general-purpose subagent on Sonnet for this."
     if arm not in ("USE", "USEH"):
         return t["prompt"]
     kind = "agent" if "agent" in t else "skill"
@@ -705,7 +707,7 @@ def arm_spec(arm: str, task: str) -> dict:
     if arm in ("ONH", "USEH", "BUSYH", "MISSH"):  # the same arm with the reminder hook
         spec = arm_spec(arm[:-1], task)
         return {**spec, "settings": {**spec["settings"], **_hook_settings("guideline-trigger.py")}}
-    arm = {"USE": "ON", "BUSY": "ON", "SPLIT": "OFF"}.get(arm, arm)
+    arm = {"USE": "ON", "BUSY": "ON", "SPLIT": "OFF", "GEN": "OFF"}.get(arm, arm)
     if arm not in ("ON", "OFF") and not arm.startswith("ONLY-"):
         return ARMS[arm]
     agent = TASKS[task].get("agent")  # an item is a skill, or a subagent (``agent``)
