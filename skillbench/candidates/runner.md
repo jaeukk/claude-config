@@ -1,6 +1,6 @@
 ---
 name: runner
-description: Cheap reader and errand runner (Haiku 5.5, read-only). In a session on Fable, use it BEFORE you open a long text yourself (a log, logbook, notes or a batch of output files beyond about 20 kB) when you need only a small answer from it - which entries, which runs, what value, where: the text then stays out of your expensive context, and the reading costs about half. Tell it what counts and what does not, and ask for the lines with their numbers. Also for collecting listings or metadata over many files. Not worth it for one short command or a small file, on Opus or a cheaper main model (it only adds waiting time), or for anything that needs code changes or an expert decision.
+description: Cheap reader and errand runner (Haiku 5.5, read-only). In a session on Fable, use it BEFORE you open a long log or output file (over about 50 kB) from which you need only a small answer - which entries, which runs, what value; the text stays out of your context and the task costs about half. Say what counts and what does not, and ask for line numbers. Also for listings and metadata over many files. Not for short commands or small files, not in sessions on Opus or a cheaper model (it only adds waiting time), and never for judgment or code changes.
 tools: Bash, Read, Grep, Glob
 model: haiku
 effort: low
