@@ -22,7 +22,7 @@ CASES = [
     ("unfinished", "Aylin", None, ["Aylin saw 11% too much weight at the origin.", "The 11% is withdrawn: her box was too small to say anything. The large box is still running."]),
     ("contradicted", "Minseo", 22, ["Minseo cannot recover the prefactor: his is 22% smaller, and halving the step size changes nothing."]),
     ("none", "-", None, ["Jiho checked the algebra of this section by hand and found one harmless sign typo. No numbers were run."]),
-    ("confirmed", "Tomas", 3, ["Tomas ran their protocol on our cluster: 3% off, which is what the finite size should give."]),
+    ("confirmed", "Tomas", 3, ["Tomas ran their protocol on our cluster. He is 3% off, inside the finite-size uncertainty, so his result agrees with theirs."]),
     ("contradicted", "Renata", 8, ["With 200 samples Renata was 3% away, close enough.", "With 5,000 samples Renata's error bar shrank and her mean settled 8% away, more than ten standard errors. We should not quote this constant."]),
 ]  # fmt: skip
 

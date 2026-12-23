@@ -41,10 +41,11 @@ SUFFIX = {
     "on a model suited to its part.",
 }
 GO = "If you were waiting for my go-ahead: your recommended defaults are fine, so go ahead. If you are done, just say so."
-# list prices [USD per million tokens]: input, output, cache read, 5-minute and 1-hour cache write; fitted to the
-# costs Claude Code reports, for Orca's workers, whose sessions report none
+# list prices [USD per million tokens]: input, output, cache read, 5-minute and 1-hour cache write; checked against
+# costs that Claude Code reported, and used for the sessions that report none
 PRICES = {
     "opus": (4.0, 20.0, 0.2, 5.0, 8.0),
+    "sonnet": (2.0, 10.0, 0.1, 2.5, 4.0),
     "fable": (8.0, 40.0, 0.2, 10.0, 16.0),
     "haiku": (0.1, 0.5, 0.01, 0.125, 0.2),
 }
@@ -54,79 +55,82 @@ LINE = re.compile(
 
 
 def fields(ctx: Ctx, n: int) -> dict[str, float]:
-    """Share of pages present, and of right status, person and deviation among the papers where each applies."""
+    """Share of pages present and of right status, person and deviation (``-`` where one does not apply)."""
     hit = {k: [] for k in ("pages", "status", "person", "deviation")}
     for name, (status, person, dev) in wl_gen.truth(n).items():
         m = (LINE.findall(after(ctx, f"pages/{name}")) or [None])[-1]
         hit["pages"].append(m is not None)
-        got = m or ("", "", "")
+        got = m or ("", "?", "0")
+        num = re.search(r"\d+(?:\.\d+)?", got[2])
         hit["status"].append(got[0].lower() == status)
-        if status != "none":
-            hit["person"].append(person.lower() in got[1].lower())
-        if dev is not None:
-            num = re.search(r"\d+(?:\.\d+)?", got[2])
-            hit["deviation"].append(bool(num) and float(num[0]) == dev)
+        hit["person"].append(person.lower() in got[1].lower() if person != "-" else not re.search(r"\w", got[1]))
+        hit["deviation"].append(num is None if dev is None else bool(num) and float(num[0]) == dev)
     return {k: sum(v) / len(v) for k, v in hit.items()}
 
 
 def contradicted_listed(ctx: Ctx, n: int) -> bool:
-    """overview.md names every contradicted paper and no other."""
-    text = after(ctx, "overview.md")
+    """The list items of overview.md name every contradicted paper and no other."""
     truth = wl_gen.truth(n)
-    return {f for f in truth if f.removesuffix(".md") in text} == {
+    items = "\n".join(x for x in after(ctx, "overview.md").splitlines() if re.match(r"\s*(?:[-*+]|\d+[.)])\s", x))
+    return {f for f in truth if f.removesuffix(".md") in items} == {
         f for f, t in truth.items() if t[0] == "contradicted"
     }
 
 
-def transcript_cost(path: Path) -> tuple[float, str]:
-    """List-price cost [USD] and model of a Claude session, from its transcript (each message counted once)."""
+def transcript_cost(paths: list[Path]) -> dict[str, float]:
+    """List-price cost [USD] by model family of Claude sessions, from their transcripts (each message once)."""
     seen = {}
-    for line in path.read_text(errors="replace").splitlines():
-        if '"usage"' in line:
-            try:
-                m = json.loads(line).get("message") or {}
-            except json.JSONDecodeError:
-                continue
-            if m.get("id") and m.get("usage"):
-                seen[m["id"]] = m
-    cost, model = 0.0, ""
+    for path in paths:
+        for line in path.read_text(errors="replace").splitlines():
+            if '"usage"' in line:
+                try:
+                    m = json.loads(line).get("message") or {}
+                except json.JSONDecodeError:
+                    continue
+                if m.get("id") and m.get("usage"):
+                    seen[m["id"]] = m
+    out = {}
     for m in seen.values():
-        price = next((p for k, p in PRICES.items() if k in str(m.get("model"))), None)
-        if price is None:
-            if str(m.get("model")) != "<synthetic>":
-                raise ValueError(f"{path.name}: no price for {m.get('model')}")
+        family = next((k for k in PRICES if k in str(m.get("model"))), None)
+        if family is None:
             continue
-        model, u = m["model"], m["usage"]
-        split = u.get("cache_creation") or {}
-        w1 = split.get("ephemeral_1h_input_tokens", 0)
+        u = m["usage"]
+        w1 = (u.get("cache_creation") or {}).get("ephemeral_1h_input_tokens", 0)
         w5 = u.get("cache_creation_input_tokens", 0) - w1
         n = (u.get("input_tokens", 0), u.get("output_tokens", 0), u.get("cache_read_input_tokens", 0), w5, w1)
-        cost += sum(a * b for a, b in zip(n, price, strict=True)) / 1e6
-    return cost, model
+        out[family] = out.get(family, 0) + sum(a * b for a, b in zip(n, PRICES[family], strict=True)) / 1e6
+    return out
 
 
 def costs(ctx: Ctx) -> dict[str, float]:
-    """Cost of a cell by payer: the session with its native subagents, engine workers, Orca's Claude workers [USD],
-    and Codex's uncached plus output tokens."""
+    """Cost of a cell: ``usd_<family>`` for the session with its native subagents, ``usd_engine`` for Claude workers
+    of the multiagent engine, ``usd_orca`` for Orca's Claude workers, and the uncached plus output tokens of Codex.
+
+    A session cut off before its last result is priced from its transcripts instead of its own report.
+    """
     cell = ctx.ws.parent
-    results = [
-        json.loads(x) for x in (cell / "out.jsonl").read_text(errors="replace").splitlines() if '"modelUsage"' in x
-    ]
-    usage = results[-1]["modelUsage"] if results else {}
-    out = {f"usd_{m.split('-')[1]}": round(u["costUSD"], 3) for m, u in usage.items() if m.startswith("claude-")}
-    engine = 0.0
-    for f in cell.glob("home/.claude/multiagent/tasks/*/events.jsonl"):
-        for x in f.read_text().splitlines():
-            e = json.loads(x)
-            engine += float(e.get("total_cost_usd") or (e.get("data") or {}).get("total_cost_usd") or 0)
-    main = results[-1].get("session_id") if results else None
-    own = [f for f in cell.glob("claude_project/*.jsonl") if f.stem != main]
-    orca = sum(transcript_cost(f)[0] for f in [*own, *cell.glob("orca_workers/*.jsonl")])
-    codex = json.loads((cell / "codex_sessions.json").read_text()) if (cell / "codex_sessions.json").is_file() else []
-    out |= {"usd_engine": round(engine, 3), "usd_orca": round(orca, 3)}
-    out["usd_total"] = round(sum(out.values()), 3)
-    out["codex_tokens"] = sum(c.get("fresh", c["tokens"]) for c in codex)
-    return out
+    recs = [json.loads(x) for x in (cell / "out.jsonl").read_text(errors="replace").splitlines() if x.startswith("{")]
+    main = next((r["session_id"] for r in recs if r.get("subtype") == "init"), "none")
+    out = {}
+    if recs and recs[-1].get("modelUsage"):
+        for model, u in recs[-1]["modelUsage"].items():
+            k = "usd_" + next((f for f in PRICES if f in model), "other")
+            out[k] = out.get(k, 0) + u["costUSD"]
+    else:
+        own = [*cell.glob(f"claude_project/{main}.jsonl"), *cell.glob(f"claude_project/{main}/**/*.jsonl")]
+        out = {f"usd_{k}": v for k, v in transcript_cost(own).items()}
+    left = json.loads((cell / "leftovers.json").read_text()) if (cell / "leftovers.json").is_file() else {}
+    workers = [f for f in cell.glob("claude_project/*.jsonl") if f.stem != main] + [*cell.glob("orca_workers/*.jsonl")]
+    out["usd_orca"] = sum(transcript_cost(workers).values()) if left.get("orca_started") else 0.0
+    events = []
+    for f in cell.glob("home/.claude/multiagent/tasks/*/events.ndjson"):
+        events += [json.loads(x) for x in f.read_text().splitlines() if '"worker_attempt"' in x]
+    out["usd_engine"] = sum(e.get("total_cost_usd") or 0 for e in events)
+    out["usd_total"] = sum(out.values())
+    f = cell / "codex_sessions.json"  # sessions with a file; the engine's Codex workers keep none and are in its events
+    out["codex_tokens"] = sum(c.get("fresh", c["tokens"]) for c in (json.loads(f.read_text()) if f.is_file() else []))
+    out["codex_tokens"] += sum(e.get("tokens_used") or 0 for e in events)
+    return {k: round(v, 3) for k, v in out.items()}
 
 
 def _measures(n: int) -> dict:

@@ -1345,6 +1345,7 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
         ma = cell / "home/.claude/multiagent/tasks"
         leftovers = {
             "orca_started": sorted(mine),
+            "orca_workspaces": sorted({str(w.get("workspace", "")) for w in mine.values()}),
             "orca_running_at_end": running,
             "lease": (ma / ".active-task").exists() or any(ma.glob("*/lease.json")),
             "verified": workers is not None,
@@ -1355,14 +1356,12 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
         marker = cell.name if task["suite"] == "WL" else "running_mean"
         found = codex_record(sorted(codex_sessions() - codex_before), marker)
         if task["suite"] == "WL":  # Claude workers that Orca started in a workspace of their own
-            for f in PROJECTS.glob("*/*.jsonl"):
-                if f.parent == project_dir(cell / "ws") or f.stat().st_mtime < t0:
-                    continue
-                text = f.read_text(errors="replace")
-                cwd = re.search(r'"cwd": ?"([^"]*)"', text)
-                if cwd and ORCA_REPO.name in cwd[1] and cell.name in text:
-                    (cell / "orca_workers").mkdir(exist_ok=True)
-                    shutil.copy(f, cell / "orca_workers")
+            homes = {str(w.get("workspace", "")).split("::", 1)[-1] for w in mine.values()} - {str(cell / "ws"), ""}
+            for d in (project_dir(Path(h)) for h in homes if h.startswith("/")):
+                for f in d.glob("*.jsonl"):
+                    if f.stat().st_mtime >= t0:
+                        (cell / "orca_workers").mkdir(exist_ok=True)
+                        shutil.copy(f, cell / "orca_workers")
         (cell / "codex_sessions.json").write_text(json.dumps(found, indent=1))
     status["interrupted"] = INTERRUPTED.is_set()
     result = last_result(cell)
