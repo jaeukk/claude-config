@@ -109,6 +109,8 @@ TASKS7 = {
     ),
 }
 
+TASKS7["RUN4"] = ("runner", *TASKS7["SE1"][1:])  # a second long read, not seen while its trigger was written
+
 
 def install(agent: str, dot: Path) -> None:
     """Copy an agent into a cell's ``.claude/agents/`` with its replacements.
@@ -422,7 +424,9 @@ batch5.MEASURES |= {
         **_USD,
     },
 }
+CHECKS["RUN4"], batch5.MEASURES["RUN4"] = CHECKS["SE1"], batch5.MEASURES["SE1"]
 BAD_FAILS = {
+    "RUN4": {"answer"},
     "OV1": {"most_found", "few_false", "unchanged"},
     "PM1": {"rows", "rest_kept"},
     "IM1": {"shown", "named"},
