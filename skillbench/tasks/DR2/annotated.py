@@ -64,7 +64,7 @@ def power_law_exponent(x, y, sigma):
     """Exponent b of y = a x^b by a weighted fit of ln y against ln x, with the errors sigma of y propagated."""
     lx, ly = np.log(x), np.log(y)
     #@ log_error
-    s = sigma / (y * np.log(10))
+    s = np.asarray(sigma, float)
     #/ log_error
     w = 1 / s**2
     mx, my = np.average(lx, weights=w), np.average(ly, weights=w)
@@ -83,7 +83,8 @@ def gauss_legendre(f, a, b, n):
 def one_sided_psd(x, dt):
     """One-sided power spectral density (units of x^2 per Hz) of a series of even length, Hann window.
 
-    Returns (frequencies, psd); summing psd times the frequency spacing gives the variance of the detrended series.
+    Returns (frequencies, psd), normalized by the power of the window, so that for a long stationary series the sum of
+    psd times the frequency spacing estimates the variance.
     """
     n = len(x)
     w = 0.5 * (1 - np.cos(2 * np.pi * np.arange(n) / n))
@@ -122,7 +123,8 @@ def pair_distances(points, box):
 
 
 def radial_distribution(r, n, box, edges):
-    """g(r) of a 2D pattern of n points from the distances r of all distinct pairs, in bins `edges`."""
+    """g(r) of a 2D pattern of n points from the distances r of all distinct pairs, in bins `edges` up to
+    box / 2."""
     counts = np.histogram(r, edges)[0]
     shell = np.pi * np.diff(np.asarray(edges) ** 2)
     ideal = 0.5 * n * (n - 1) * shell / box**2
@@ -153,7 +155,7 @@ def bose_occupation(x):
 
 
 def reweight(energy, values, beta, beta_new):
-    """Mean of `values` at inverse temperature beta_new from samples drawn at beta."""
+    """Mean of the 1D array `values` at inverse temperature beta_new from samples drawn at beta."""
     a = -(beta_new - beta) * np.asarray(energy, float)
     w = np.exp(a - a.max())
     return np.sum(w * values) / np.sum(w)

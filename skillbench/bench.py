@@ -552,7 +552,7 @@ ITEMS = {
     "claude-main": [],
     "karpathy-guidelines": [],
     "finding-unknowns": [],
-    "python-guidelines": [" — and the NumPy-style docstrings the `python-guidelines` skill requires —"],
+    "python-guidelines": [" the `python-guidelines` skill requires"],
     "multiagent": [" through the `multiagent` skill"],
     "orchestration": [],
 }

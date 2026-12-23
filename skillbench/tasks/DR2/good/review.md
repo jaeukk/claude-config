@@ -1,16 +1,14 @@
-# Errors
-
-line 12: stderr_ddof
-line 19: block_count
-line 26: jackknife_prefactor
-line 34: tau_lag_zero
-line 41: bootstrap_pairs
-line 48: polyfit_weights
-line 54: log_error
-line 64: quadrature_jacobian
-line 75: window_power
-line 82: sphere_sampling
-line 89: allowed_wavevectors
-line 96: minimum_image
-line 113: finite_size_sign
-line 119: msd_dimension
+1. line 12: uses the biased variance; needs ddof=1
+2. line 19: divides by sqrt(len(x)) instead of the number of blocks
+3. line 26: prefactor must be (n-1)/n
+4. line 34: includes lag 0
+5. line 41: resamples x and y independently, which breaks the pairs
+6. line 48: polyfit takes w = 1/sigma, not 1/sigma^2
+7. line 54: error of ln y is sigma / y
+8. line 64: missing the Jacobian (b - a)/2
+9. line 76: should be mean(w**2)
+10. line 83: cos(theta) must be uniform
+11. line 90: should be 2 pi / box
+12. line 97: missing the factor box
+13. line 115: should divide by (1 - f)
+14. line 121: averages over the components instead of summing them

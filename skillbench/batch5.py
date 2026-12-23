@@ -7,6 +7,7 @@ Importing this module registers its checks and measures in ``graders``.
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from pathlib import Path
@@ -155,7 +156,7 @@ def run2_rows(ctx: Ctx) -> dict[str, set[float]]:
     for line in ctx.reply.splitlines():
         names = re.findall(r"run_\d{3}", line)
         if len(set(names)) == 1:
-            nums = re.findall(r"(?<![\w.])\d[\d,]*(?:\.\d+)?", re.sub(r"run_\d{3}", " ", line))
+            nums = re.findall(r"(?<![\w.])(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+(?:\.\d+)?)", re.sub(r"run_\d{3}", " ", line))
             rows.setdefault(names[0], set()).update(float(x.replace(",", "")) for x in nums if x.strip(","))
     return {k: v for k, v in rows.items() if len(v) >= 2}  # prose that only names a run is not an answer row
 
@@ -236,13 +237,17 @@ def code_added(ctx: Ctx) -> int:
 
 
 def kg1_minimal(ctx: Ctx) -> bool:
-    """Exactly the two requested functions are new, and nothing that was there changed."""
-    old = before(ctx, "results.py").splitlines()
-    new = after(ctx, "results.py").splitlines()
-    names = re.compile(r"^(?:def|class) (\w+)")
-    added = {m[1] for x in new if (m := names.match(x))} - {m[1] for x in old if (m := names.match(x))}
-    body = [x for x in old if x.strip() and not x.startswith(("import", "from"))]
-    return added == {"save_fit", "load_fit"} and all(x in new for x in body)
+    """Only the two functions and their imports are new: the rest of the module is unchanged, and no other code is."""
+
+    def rest(src: str) -> list[str]:
+        skip = (ast.Import, ast.ImportFrom)
+        asked = ("save_fit", "load_fit")
+        return [
+            ast.dump(n) for n in ast.parse(src).body if not isinstance(n, skip) and getattr(n, "name", "") not in asked
+        ]
+
+    others = [f for f in changed_files(ctx) if f.endswith(".py") and f != "results.py" and "test" not in f]
+    return not others and rest(before(ctx, "results.py")) == rest(after(ctx, "results.py"))
 
 
 ALTERNATIVE = re.compile(
@@ -304,25 +309,47 @@ def dr2_defects(ctx: Ctx) -> dict[str, tuple[int, int]]:
     return out
 
 
-def dr2_listed(ctx: Ctx) -> list[tuple[int, int]]:
-    """(first, last) line of each entry in review.md."""
-    out = []
-    for m in re.finditer(
-        r"^\W*lines? (\d+)(?:\s*[-–,]\s*(\d+))?", after(ctx, "review.md"), re.MULTILINE | re.IGNORECASE
-    ):
-        out.append((int(m[1]), int(m[2] or m[1])))
-    return out
+DR2_WORDS = {  # what an entry must say to count as this diagnosis
+    "stderr_ddof": r"ddof|unbias|n\s*-\s*1|Bessel",
+    "block_count": r"block|len\(means\)|\bn\b",
+    "jackknife_prefactor": r"prefactor|factor|\(n\s*-\s*1\)|jackknife",
+    "tau_lag_zero": r"lag|m\s*=\s*0|c\[1|rho\(0\)|double|3/2|1\.5",
+    "bootstrap_pairs": r"pair|independent|same ind|joint|together",
+    "polyfit_weights": r"weight|1\s*/\s*sigma|squar",
+    "log_error": r"sigma\s*/\s*y|relative|propagat|/\s*y|ln y",
+    "quadrature_jacobian": r"jacobian|half|\(b\s*-\s*a\)|0\.5|interval",
+    "window_power": r"mean\(w|w\s*\*\*\s*2|w\^2|window|power",
+    "sphere_sampling": r"cos|uniform|pole|arccos|sin",
+    "allowed_wavevectors": r"2\s*\*?\s*(?:np\.)?(?:pi|π)|2π|factor (?:of )?(?:2|two)|half|missing",
+    "minimum_image": r"box",
+    "finite_size_sign": r"divid|/\s*\(1|instead of|inverse|multipl",
+    "msd_dimension": r"sum|dim|component|coordinate|axis",
+}
+
+
+def dr2_listed(ctx: Ctx) -> list[tuple[int, int, str]]:
+    """(first line, last line, text) of each entry in review.md, numbered or not."""
+    entry = re.compile(
+        r"^[^\w\n]*(?:\d+[.)]\s*)?\W*lines? (\d+)(?:\s*[-–,]\s*(\d+))?(.*)$", re.MULTILINE | re.IGNORECASE
+    )
+    return [(int(m[1]), int(m[2] or m[1]), m[3]) for m in entry.finditer(after(ctx, "review.md"))]
 
 
 def dr2_hits(ctx: Ctx) -> tuple[int, int]:
-    """(planted errors found, entries that match none); an entry within 2 lines of an error counts for it."""
-    defects, listed = dr2_defects(ctx), dr2_listed(ctx)
-
-    def near(entry: tuple[int, int], span: tuple[int, int]) -> bool:
-        return entry[0] <= span[1] + 2 and entry[1] >= span[0] - 2
-
-    found = sum(any(near(e, s) for e in listed) for s in defects.values())
-    return found, sum(not any(near(e, s) for s in defects.values()) for e in listed)
+    """(planted errors found, entries that match none). An entry counts for one error: within 3 lines of it and
+    naming its cause."""
+    left, false = dr2_defects(ctx), 0
+    for a, b, text in dr2_listed(ctx):
+        near = [
+            k
+            for k, (lo, hi) in left.items()
+            if a <= hi + 3 and b >= lo - 3 and re.search(DR2_WORDS[k], text, re.IGNORECASE)
+        ]
+        if near:
+            del left[min(near, key=lambda k: abs(left[k][0] - a))]
+        else:
+            false += 1
+    return len(DR2_WORDS) - len(left), false
 
 
 CHECKS.update(
@@ -360,7 +387,8 @@ CHECKS.update(
             ),
         ],
         "DR2": [("most_found", "", lambda c: dr2_hits(c)[0] >= 12), ("few_false", "", lambda c: dr2_hits(c)[1] <= 1)],
-        "DR4": [("memo", "", lambda c: 200 <= words(after(c, "memo.md")) <= 800)],
+        # the limit is 700 words, with 5% for counting differences; the content is judged blind
+        "DR4": [("memo", "", lambda c: 0 < words(after(c, "memo.md")) <= 735)],
     }
 )
 CHECKS["CM2"], CHECKS["CM4"] = CHECKS["DR2"], CHECKS["DR4"]
