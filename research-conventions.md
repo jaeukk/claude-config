@@ -248,8 +248,9 @@ Other recurring traps:
   needed `scp -O`; untested on Hangang. A streamed `ssh hangang-dm 'tar … -cf -'` works
   (about 9 MB/s per stream, 11 MB/s with four, 2026-11-25); all channels share one TCP
   connection.
-- **`sim-tracker` does not know Hangang yet** (it polls PBS on Nurion and Slurm on Neuron and
-  Della); poll Hangang jobs with `squeue`/`sacct` on `hangang-cpu`.
+- **`sim-tracker` polls Hangang** (since 2026-12-23): give the tracker block `host: hangang`,
+  `scheduler: slurm`. Polling uses the `hangang-cpu` socket; `sim-update` also needs `hangang-dm`
+  for its output and log checks.
 
 # HPC — Princeton Della
 

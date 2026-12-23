@@ -1,6 +1,6 @@
 ---
 name: sim-tracker
-description: Cheap status polling for PBS on Nurion, Slurm on Neuron or Della, and explicitly identified local desktop or laptop runs. One script does the whole poll; the model only runs it and relays the report. Never verifies, closes, or edits the simulation registry. Use for "check sim status", "update the tracker", or a scheduled status loop. Use sim-update for reconciliation and verification.
+description: Cheap status polling for PBS on Nurion, Slurm on Hangang, Neuron or Della, and explicitly identified local desktop or laptop runs. One script does the whole poll; the model only runs it and relays the report. Never verifies, closes, or edits the simulation registry. Use for "check sim status", "update the tracker", or a scheduled status loop. Use sim-update for reconciliation and verification.
 ---
 
 # sim-tracker

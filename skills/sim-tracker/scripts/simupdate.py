@@ -34,14 +34,15 @@ from pathlib import Path
 
 import simtrack as st
 
-FILE_HOST = {"nurion": "nurion-dm", "neuron": "neuron-dm", "della": "della"}  # outputs/logs endpoint
+FILE_HOST = {"nurion": "nurion-dm", "neuron": "neuron-dm", "della": "della",
+             "hangang": "hangang-dm"}  # outputs/logs endpoint
 MECHANICAL = {"outputs", "logs", "reject_regex"}  # verify keys this script checks; others need judgment
 REGISTRY = "12_Progress/SimulationRegistry.md"
 WIKI = re.compile(r"\[\[([^\]|\\]+?)(?:\\?\|[^\]]*)?\]\]")
 RAW_ID = re.compile(r"""^\s*["']?(?:id|tracker_id)["']?\s*:\s*["']?([^"'\n#]+?)["']?\s*$""", re.M)
 SEPARATOR = re.compile(r"\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?")
 
-# Runs on the file endpoint (Nurion's data mover has Python 3.6). The spec arrives base64-encoded in
+# Runs on the file endpoint (the KISTI data movers have Python 3.6). The spec arrives base64-encoded in
 # argv, so no tracker text is ever interpreted by a shell.
 CHECKER = r'''
 import base64, glob, json, os, re, sys
@@ -740,7 +741,7 @@ def selftest() -> None:
                + blk("t-zero", "119.pbs", "  outputs: {glob: \"missing*\", count: 0}\n")
                + blk("t-ctl", "120.pbs", ok).replace("{id: 120.pbs, state: R}",
                                                      "{id: 120.pbs, state: R, file: controller.sh}")
-               + blk("t-snr", "501", ok, "della", "slurm")
+               + blk("t-snr", "501", ok, "della", "slurm") + blk("t-hang", "502", ok, "hangang", "slurm")
                + blk("t-allbad", "121.pbs", "  outputs: {glob: \"nothing*\", count: 1}\n").replace(
                    "{id: 121.pbs, state: R}", "{id: 121.pbs, state: F, exit: 0, verified: \"x@t\"}")
                + blk("t-allver", "116.pbs", ok).replace("{id: 116.pbs, state: R}",
@@ -754,6 +755,7 @@ def selftest() -> None:
                    for k in ("t-auto", "t-fail", "t-nr", "t-badapp", "t-arch", "t-prov", "t-count", "t-ledger",
                              "t-dup", "t-miss", "t-cfail", "t-pend", "t-badrx", "t-zero", "t-ctl", "t-allbad"))
     rows += f"| t-snr | {link} | della | slurm |\n"
+    rows += f"| t-hang | {link} | hangang | slurm |\n"
     rows += f"| t-static | {link} | della | pbs |\n"
     rows += f"| t-judge | {link} | della | slurm |\n| t-ghost | {link} | nurion | pbs |\n"
     rows += "| t-path | [[10_Projects/10_Active/P/10_ResearchNotes/01_NotConfirmed/2026-10-28\\|x]] | nurion | pbs |\n"
@@ -772,10 +774,13 @@ def selftest() -> None:
            "113": "F\n    Exit_status = 0", "114": "F\n    Exit_status = 0", "118": "F\n    Exit_status = 0",
            "119": "F\n    Exit_status = 0", "120": "F\n    Exit_status = 0"}
 
+    checked: set[str] = set()  # file endpoints used
+
     def fake(h: str, script: str, timeout: int = 0) -> tuple[int, bytes, bytes]:
         ts = b"2026-10-29T10:00:00+0900\n"
         if "SIM_CHECKER_EOF" in script:
-            assert h == "nurion-dm" or h == "della", h
+            assert h in ("nurion-dm", "della", "hangang-dm"), h
+            checked.add(h)
             r = subprocess.run(["bash", "-s"], input=script.encode(), capture_output=True)
             return r.returncode, r.stdout, ts + r.stderr + ts
         if "qstat" in script:
@@ -783,9 +788,10 @@ def selftest() -> None:
             out = "".join(f"Job Id: {i}.pbs\n    job_state = {pbs[i]}\n" for i in ids if i in pbs and i not in purged)
             err = "".join(f"qstat: Unknown Job Id {i}.pbs\n" for i in ids if i not in pbs or i in purged)
             return 153, out.encode(), ts + err.encode() + ts
+        assert ("502" in script) == (h == "hangang-cpu"), (h, script)
         if "squeue" in script:
             return 1, b"", ts + b"slurm_load_jobs error: Invalid job id specified\n" + ts
-        return 0, b"500|COMPLETED|0:0|0:0\n500.batch|COMPLETED|0:0|\n", ts + ts
+        return 0, b"500|COMPLETED|0:0|0:0\n500.batch|COMPLETED|0:0|\n502|COMPLETED|0:0|0:0\n", ts + ts
 
     live, remote = st.LIVE, st.REMOTE
     st.LIVE, st.REMOTE = (lambda h: True), fake
@@ -801,6 +807,7 @@ def selftest() -> None:
         assert a["closure"]["mode"] == "verified_success" and a["jobs"][0]["verified"].startswith(
             "qstat-xf+outputs+logs@"), rep
         assert "outputs 2/2; logs 1/1, 0 reject hits" in a["closure"]["reason"], a["closure"]
+        assert got["t-hang"].get("closure", {}).get("mode") == "verified_success" and "hangang-dm" in checked, rep
         assert "closure" not in got["t-fail"] and "t-fail (01_NotConfirmed/2026-10-29.md" in rep and "FAILED" in rep
         assert "closure" not in got["t-badapp"] and "APP CHECK FAILED" in rep and "bad.log" in rep, rep
         assert "closure" not in got["t-judge"] and "Require X." in rep and "accept t-judge" in rep, rep

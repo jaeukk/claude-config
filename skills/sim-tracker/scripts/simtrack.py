@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mechanical status poll for sim-tracker blocks: PBS on Nurion, Slurm on Neuron/Della, local runs.
+"""Mechanical status poll for sim-tracker blocks: PBS on Nurion, Slurm on Hangang/Neuron/Della, local runs.
 
 Usage: simtrack.py [--project NAME | --root DIR | --all] [--note YYYY-MM-DD] [--dry-run]
        simtrack.py --selftest
@@ -33,7 +33,7 @@ import yaml
 FIND_ROOT = Path(__file__).resolve().parents[2] / "research-note" / "scripts" / "find_root.py"
 # (host, scheduler) -> SSH alias for scheduler queries; None means local /proc and receipt checks.
 ENDPOINTS = {("nurion", "pbs"): "nurion", ("neuron", "slurm"): "neuron", ("della", "slurm"): "della",
-             ("office-desktop", "local"): None, ("laptop", "local"): None}
+             ("hangang", "slurm"): "hangang-cpu", ("office-desktop", "local"): None, ("laptop", "local"): None}
 SLURM_TERMINAL = {"COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "OUT_OF_MEMORY", "NODE_FAIL",
                   "PREEMPTED", "BOOT_FAIL", "DEADLINE"}
 WRITABLE = {"FOUND", "NOT_FOUND", "UNKNOWN"}  # results recorded in last_query; others are report-only
@@ -836,7 +836,9 @@ def selftest() -> None:
         f"  - id: run-done\n    state: RUNNING\n    exit: \"-\"\n    pid: 999999999\n    boot_id: \"{boot}\"\n"
         f"    start_ticks: 1\n    receipt: {done}\n"
         f"  - id: run-bad\n    state: RUNNING\n    exit: \"-\"\n    pid: 999999998\n    boot_id: \"{boot}\"\n"
-        f"    start_ticks: 1\n    receipt: {bad_rc}\n```\n")
+        f"    start_ticks: 1\n    receipt: {bad_rc}\n```\n\n"
+        "```sim-tracker\nid: t-hang\nhost: hangang\nscheduler: slurm\nstatus: running\njobs:\n"
+        "  - {id: 600, state: RUNNING, exit: \"-\"}\n```\n")
     cf_text = ("```sim-tracker\nid: t-conf\nhost: nurion\nscheduler: pbs\nstatus: running\njobs:\n"
                "  - {id: 103.pbs, state: R}\n```\n")
     (nc / "2026-10-29.md").write_text(nc_text)
@@ -851,6 +853,9 @@ def selftest() -> None:
             out = ("=== Account Information ===\n * Due Date : 2027/10/06\n"  # Nurion's login banner is on stdout
                    "Job Id: 100.pbs\n    job_state = F\n    Exit_status = 0\nJob Id: 103.pbs\n    job_state = R\n")
             return 153, out.encode(), (ts + "qstat: Unknown Job Id 101.pbs\n" + ts).encode()
+        if h == "hangang-cpu":  # a finished job: gone from squeue, kept by sacct
+            out = "" if "squeue" in script else "600|COMPLETED|0:0|0:0\n600.batch|COMPLETED|0:0|\n"
+            return 0, out.encode(), (ts + ts).encode()
         if "squeue" in script:
             return 0, b"500_3|PENDING\n501|RUNNING\n", (ts + ts).encode()
         out = ("500_0|COMPLETED|0:0|0:0\n500_0.batch|COMPLETED|0:0|0:0\n500_1|COMPLETED|0:0|0:0\n"
@@ -907,6 +912,9 @@ def selftest() -> None:
         assert b["state"] == "RUNNING" and sl["status"] == "failed", sl
         assert [j["state"] for j in loc["jobs"]] == ["RUNNING", "EXITED", "RUNNING"], loc
         assert loc["jobs"][1]["exit"] == 0 and loc["jobs"][2]["last_query"]["result"] == "UNKNOWN", "bad receipt"
+        hang = got["t-hang"]["jobs"][0]
+        assert (hang["state"], hang["exit"]) == ("COMPLETED", "0:0"), hang
+        assert hang["last_query"]["source"] == "hangang-cpu squeue + hangang-cpu sacct", hang
         assert (cf / "2026-10-01.md").read_text() == cf_text and "PROPOSED ONLY" in report, "02_Confirmed edited"
         ev = (root / "12_Progress" / f"SimulationEvidence_{dt.date.today()}.md").read_text()
         assert "qstat" in ev and "sacct" in ev and "screen" in ev, ev

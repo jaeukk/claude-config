@@ -53,7 +53,7 @@ it whenever the run needed it; if KEY exists in several projects, use `--project
      records (see "Record repair").
    - `JUDGMENT NEEDED`: work through every item below, then run the `accept` command it prints, as
      `python3 $S accept …` with the run's scope flag (the printed line omits both).
-4. **Judgment items** (read-only on the file endpoint: `nurion-dm`, `neuron-dm`, `della`). The
+4. **Judgment items** (read-only on the file endpoint: `nurion-dm`, `hangang-dm`, `neuron-dm`, `della`). The
    script's SSH safeguards do not cover commands you type: before any manual remote command run
    `ssh -O check <host>`, and if the master is not running, ask the user to open it and stop.
    Give every manual `ssh` the poller's master-only options, so that a master that drops after

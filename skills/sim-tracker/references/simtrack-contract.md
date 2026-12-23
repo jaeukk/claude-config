@@ -18,6 +18,7 @@ This is the contract it implements; change the script, then this list, never one
   | --- | --- | --- |
   | `nurion` | `pbs` | SSH `nurion`: one `qstat -xf <IDs>` |
   | `neuron`, `della` | `slurm` | SSH `neuron`/`della`: `squeue -h -r -j <IDs>` and `sacct --array -P -n -j <IDs>` (retried without `--array` if unsupported) |
+  | `hangang` | `slurm` | the same two queries over SSH `hangang-cpu` (the login node; never `hangang-dm`) |
   | `office-desktop`, `laptop` | `local` | `/proc` and receipt checks, only when this machine's hostname **and** `/etc/machine-id` match `machine:` |
 
   Each SSH endpoint is first checked with `ssh -O check`, then queried once through the live master
