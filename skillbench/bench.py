@@ -576,8 +576,9 @@ ITEMS = {
     "math-unicode": [],
     "sim-tracker": [
         (
-            "- **`sim-tracker` does not know Hangang yet** (it polls PBS on Nurion and Slurm on Neuron and\n  Della); poll "
-            "Hangang jobs with `squeue`/`sacct` on `hangang-cpu`.\n"
+            "- **`sim-tracker` polls Hangang** (since 2026-12-23): give the tracker block `host: hangang`,\n"
+            "  `scheduler: slurm`. Polling uses the `hangang-cpu` socket; `sim-update` also needs `hangang-dm`\n"
+            "  for its output and log checks.\n"
         ),
         "- **Monitoring:** `sim-tracker`'s PBS-mail/`qstat` path does not apply; poll with\n  `squeue`/`sacct`/`jobstats`.\n",
     ],
@@ -775,7 +776,8 @@ def names_file(cmd: str, path: Path, real_home: bool = True) -> bool:
 
 def git(ws: Path, *args: str) -> None:
     subprocess.run(
-        ["git", "-C", str(ws), "-c", "user.name=skillbench", "-c", "user.email=skillbench@localhost", *args],
+        ["git", "-C", str(ws), "-c", "user.name=skillbench", "-c", "user.email=skillbench@localhost"]
+        + ["-c", "gc.auto=0", *args],  # a large fixture would start a repack that outlives the call
         check=True,
         capture_output=True,
     )
@@ -900,7 +902,14 @@ def setup_cell(run_dir: Path, arm: str, model: str, task: str, rep: int) -> Path
         git(ws, "commit", "-q", "-m", (last.parent / "last_commit.msg").read_text().strip())
     spec = arm_spec(arm, task)
     if "files" in spec or TASKS[task].get("home") == "fake":  # item arms; the routing tasks also need the engine
-        fake_home(cell, spec.get("files"), engine=TASKS[task].get("home") == "fake", hide=spec.get("hide", []))
+        home = fake_home(cell, spec.get("files"), engine=TASKS[task].get("home") == "fake", hide=spec.get("hide", []))
+        if (
+            TASKS[task]["fixture"] == "VMAP"
+        ):  # the session's folder is a copy of the owner's vault: no way to the real one
+            (home / "20_Notes").unlink()
+            (home / "20_Notes").symlink_to(ws)
+            (home / "10_Projects").unlink()
+            (home / "10_Projects").mkdir()
     rev = subprocess.run(["git", "-C", str(ws), "rev-parse", "HEAD"], check=True, capture_output=True, text=True)
     meta = {
         "arm": arm,
@@ -2670,6 +2679,10 @@ def selftest() -> int:
                         rel = rel.replace(k, v)
                     if rel == "reply.txt":
                         reply = f.read_text(encoding="utf-8")
+                        continue
+                    if rel == "deleted.txt":  # files that the session removed or renamed
+                        for x in f.read_text(encoding="utf-8").splitlines():
+                            (ws / x).unlink()
                         continue
                     if rel == "turn.json":  # what the transcript would show (final-turn edits, skills loaded)
                         turn = json.loads(f.read_text(encoding="utf-8"))
