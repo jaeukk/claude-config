@@ -693,6 +693,8 @@ def arm_spec(arm: str, task: str) -> dict:
         If a sentence that OFF must remove is not in user memory exactly once (the live text changed).
     """
     if arm in ("NEW", "MISS"):  # ON with a candidate SKILL.md, or with the live one under an empty description
+        if arm == "NEW" and "agent" in TASKS[task]:  # apply_arm installs the candidate over the live agent
+            return arm_spec("ON", task)
         spec, name = arm_spec("ON", task), TASKS[task].get("skill", "python-guidelines")
         if arm == "MISS":
             live = (Path.home() / f".claude/skills/{name}/SKILL.md").read_text(encoding="utf-8")
@@ -846,6 +848,9 @@ def apply_arm(arm: str, ws: Path, task: str) -> None:
     dot.mkdir(exist_ok=True)
     if spec.get("agents") and spec["agents"][0] in batch7.AGENTS:  # a project's own agent, absent in OFF
         batch7.install(spec["agents"][0], dot)
+    if arm == "NEW" and "agent" in TASKS[task]:  # a project agent takes precedence over the user's of that name
+        (dot / "agents").mkdir(parents=True, exist_ok=True)
+        shutil.copy(HERE / f"candidates/{TASKS[task]['agent']}.md", dot / "agents")
     settings = {**spec.get("settings", {}), "permissions": {"deny": DENY + spec.get("deny", [])}}
     (dot / "settings.json").write_text(json.dumps(settings, indent=1), encoding="utf-8")
 
