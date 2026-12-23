@@ -636,18 +636,23 @@ def arm_spec(arm: str, task: str) -> dict:
     """The overlay of an arm for a task: ARMS[arm], or an item arm (ON, OFF) built for the task's skill.
 
     USE is ON; its prompt also tells the session to use the item (``task_prompt``). BUSY is ON with a prompt
-    that loads karpathy-guidelines first; ONH, USEH and BUSYH add the guideline-trigger hook. NEW is ON with a candidate skill.
+    that loads karpathy-guidelines first; ONH, USEH, BUSYH and MISSH add the guideline-trigger hook. NEW is
+    ON with a candidate skill, MISS is ON with a description that gives no reason to load the skill.
 
     Raises
     ------
     ValueError
         If a sentence that OFF must remove is not in user memory exactly once (the live text changed).
     """
-    if arm == "NEW":  # ON with a candidate SKILL.md (candidates/<skill>.md) in place of the live one
-        spec, name = arm_spec("ON", task), TASKS[task]["skill"]
-        text = (HERE / f"candidates/{name}.md").read_text(encoding="utf-8")
+    if arm in ("NEW", "MISS"):  # ON with a candidate SKILL.md, or with the live one under an empty description
+        spec, name = arm_spec("ON", task), TASKS[task].get("skill", "python-guidelines")
+        if arm == "MISS":
+            live = (Path.home() / f".claude/skills/{name}/SKILL.md").read_text(encoding="utf-8")
+            text = re.sub(r"^description: .*$", "description: Reference notes.", live, count=1, flags=re.MULTILINE)
+        else:
+            text = (HERE / f"candidates/{name}.md").read_text(encoding="utf-8")
         return {**spec, "hide": [name], "files": {**spec["files"], f"skills/{name}/SKILL.md": text}}
-    if arm in ("ONH", "USEH", "BUSYH"):  # the same arm with the reminder hook
+    if arm in ("ONH", "USEH", "BUSYH", "MISSH"):  # the same arm with the reminder hook
         spec = arm_spec(arm[:-1], task)
         return {**spec, "settings": {**spec["settings"], **_hook_settings("guideline-trigger.py")}}
     arm = "ON" if arm in ("USE", "BUSY") else arm
