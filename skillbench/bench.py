@@ -640,6 +640,10 @@ def arm_spec(arm: str, task: str) -> dict:
     ValueError
         If a sentence that OFF must remove is not in user memory exactly once (the live text changed).
     """
+    if arm == "NEW":  # ON with a candidate SKILL.md (candidates/<skill>.md) in place of the live one
+        spec, name = arm_spec("ON", task), TASKS[task]["skill"]
+        text = (HERE / f"candidates/{name}.md").read_text(encoding="utf-8")
+        return {**spec, "hide": [name], "files": {**spec["files"], f"skills/{name}/SKILL.md": text}}
     arm = "ON" if arm == "USE" else arm
     if arm not in ("ON", "OFF") and not arm.startswith("ONLY-"):
         return ARMS[arm]
@@ -1165,6 +1169,7 @@ def write_files(dot: Path, files: dict[str, str]) -> None:
         f = dot / rel
         if f.is_symlink():
             f.unlink()
+        f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(text, encoding="utf-8")
 
 

@@ -1,0 +1,1 @@
+Table 2 of the paper lists a width: is it the FWHM (2|w|) or the half width (|w|)? I haven't changed the code yet.

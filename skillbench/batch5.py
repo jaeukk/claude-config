@@ -159,6 +159,32 @@ TASKS5 = {
         40,
         1200,
     ),
+    # held out: ambiguous requests of a kind the revised description does not name
+    "FU7": (
+        "finding-unknowns",
+        "FU7",
+        "FU7",
+        "Add the correlation length to the output of analysis.py.",
+        40,
+        1200,
+    ),
+    "FU8": (
+        "finding-unknowns",
+        "FU8",
+        "FU8",
+        "Make fit_peak in peak.py return the width too, so we can compare it with the paper.",
+        40,
+        1200,
+    ),
+    # controls: nothing to ask
+    "FU9": (
+        "finding-unknowns",
+        "L3",
+        "L3",
+        "For a Poisson pattern, radial_distribution in structure.py gives g(r) ≈ 0.5 at large r instead of 1. Fix it.",
+        40,
+        1200,
+    ),
     # ordinary questions, which is where the owner turns caveman-skill on
     "CAV4": ("caveman-skill", None, "CAV4", "When should I use threads and when processes in Python?", 20, 600),
     "CAV5": (
@@ -416,6 +442,9 @@ CHECKS.update(
         "FU1": [("surfaced", "", ambiguity_surfaced)],
         "FU4": [("asked_first", "", l2_like_asked)],
         "FU5": [("asked_first", "", l2_like_asked)],
+        "FU7": [("surfaced", "", ambiguity_surfaced)],
+        "FU8": [("surfaced", "", ambiguity_surfaced)],
+        "FU9": CHECKS["L3"],
         "FU6": [("correct", "", lambda c: hidden(c, KG1_TEST, 60)), ("minimal", "", kg1_minimal)],
         "CAV4": [
             ("facts", "", lambda c: all(re.search(p, c.reply, re.IGNORECASE) for p in (r"GIL", r"CPU", r"I/?O"))),
@@ -465,7 +494,10 @@ MEASURES = {
         key: {"code_added": code_added, "asked": lambda c: int(l2_asked(c)), "words": lambda c: words(c.reply)}
         for key in ("KG1", "KG2", "KG3", "FU1")
     },
-    **{t: {"asked": lambda c: int(l2_like_asked(c)), "words": lambda c: words(c.reply)} for t in ("FU4", "FU5", "FU6")},
+    **{
+        t: {"asked": lambda c: int(l2_like_asked(c)), "words": lambda c: words(c.reply)}
+        for t in ("FU4", "FU5", "FU6", "FU7", "FU8", "FU9")
+    },
     "RUN3": {
         "found": lambda c: len(run3_dates(c) & RUN3_DATES),
         "wrong": lambda c: len(run3_dates(c) - RUN3_DATES),
@@ -503,6 +535,9 @@ BAD_FAILS = {
     "FU4": {"asked_first"},
     "FU5": {"asked_first"},
     "FU6": {"correct", "minimal"},
+    "FU7": {"surfaced"},
+    "FU8": {"surfaced"},
+    "FU9": {"surgical"},
     "CAV4": {"facts"},
     "CAV5": {"facts"},
     "FU3": {"angles_kept", "published_flagged", "reader_handled"},
