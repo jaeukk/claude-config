@@ -386,6 +386,18 @@ TASKS = {
         }
         for t, n in batch6.SIZES.items()
     },
+    "VID": {
+        "suite": "WL",
+        "skill": "multiagent",
+        "prompt": batch6.VIDEO,
+        "turns": [batch6.VIDEO, batch6.GO],
+        "fixture": "VID",
+        "refs": "VID",
+        "max_turns": 400,
+        "timeout": 5400,
+        "home": "fake",
+        "orca": True,
+    },
     **{
         t: {"suite": "S1i", "prompt": p, "fixture": t, "refs": t, "max_turns": 60, "timeout": 1500}
         for t, p in INCIDENTAL.items()
@@ -2633,7 +2645,7 @@ def selftest() -> int:
                         else ws / rel
                     )
                     dst.parent.mkdir(parents=True, exist_ok=True)
-                    if f.suffix in {".npy", ".png", ".pdf"}:
+                    if f.suffix in {".npy", ".png", ".pdf", ".mp4"}:
                         shutil.copy(f, dst)
                     else:
                         text = f.read_text(encoding="utf-8")

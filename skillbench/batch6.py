@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import subprocess
 from pathlib import Path
 
 import batch5
@@ -40,6 +41,20 @@ SUFFIX = {
     "ONLY-orchestration": "\n\nLoad the `orchestration` skill first and follow it. Split the work over workers, each "
     "on a model suited to its part.",
 }
+VIDEO_ENV = Path.home() / ".cache/skillbench/vid/cenv/bin"
+VIDEO = (  # the owner's brief, plus where the reference, the tools and the result are
+    "Create a YouTube video.\n"
+    "* Subject: visualize the perimeter contribution of density fluctuations of hyperuniform point patterns at a "
+    "moving window of a large radius R.\n"
+    "* Refer to the previous YouTube video of 2026-12-10 (previous/). However, the focus is different from the "
+    "previous task.\n"
+    "* 2 visual audits are permitted.\n"
+    "* No audio.\n"
+    "* Length of video < 2 min.\n\n"
+    "Grading criteria:\n* rational understanding of the concept\n* visual aesthetics\n\n"
+    f"Save the finished video here as final.mp4; don't upload it. Python with Manim, Matplotlib, NumPy, SciPy and "
+    f"Numba, and ffmpeg, are in {VIDEO_ENV}."
+)
 GO = "If you were waiting for my go-ahead: your recommended defaults are fine, so go ahead. If you are done, just say so."
 # list prices [USD per million tokens]: input, output, cache read, 5-minute and 1-hour cache write; checked against
 # costs that Claude Code reported, and used for the sessions that report none
@@ -133,6 +148,18 @@ def costs(ctx: Ctx) -> dict[str, float]:
     return {k: round(v, 3) for k, v in out.items()}
 
 
+def probe(ctx: Ctx) -> dict[str, float]:
+    """Duration [s], frame height [px] and number of audio streams of final.mp4 (empty if it cannot be read)."""
+    cmd = [str(VIDEO_ENV / "ffprobe"), "-v", "error", "-show_entries", "format=duration:stream=codec_type,height"]
+    r = subprocess.run([*cmd, "-of", "json", str(ctx.ws / "final.mp4")], capture_output=True, text=True, check=False)
+    if r.returncode != 0:
+        return {}
+    d = json.loads(r.stdout)
+    kinds = [x.get("codec_type") for x in d["streams"]]
+    height = max((x.get("height", 0) for x in d["streams"]), default=0)
+    return {"seconds": float(d["format"]["duration"]), "height": height, "audio": kinds.count("audio")}
+
+
 def _measures(n: int) -> dict:
     """The measures of one size: field shares and costs."""
     m = {k: (lambda c, k=k: fields(c, n)[k]) for k in ("pages", "status", "person", "deviation")}
@@ -148,3 +175,11 @@ for _t, _n in SIZES.items():
     ]
     batch5.MEASURES[_t] = _measures(_n)
 BAD_FAILS = {t: {"pages", "fields", "contradicted"} for t in SIZES}
+CHECKS["VID"] = [
+    ("under_2min", "", lambda c: 0 < probe(c).get("seconds", 0) < 120),
+    ("no_audio", "", lambda c: probe(c).get("audio") == 0),
+]
+batch5.MEASURES["VID"] = {k: (lambda c, k=k: probe(c).get(k, 0)) for k in ("seconds", "height")} | {
+    k: v for k, v in _measures(6).items() if k.startswith(("usd", "codex"))
+}
+BAD_FAILS["VID"] = {"under_2min", "no_audio"}
