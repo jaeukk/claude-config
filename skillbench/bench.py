@@ -35,6 +35,7 @@ from math import sqrt
 from pathlib import Path
 
 import batch5
+import batch6
 import graders
 
 HERE = Path(__file__).resolve().parent
@@ -370,6 +371,22 @@ TASKS = {
         for t in ("OB1", "OBq")
     },
     **{
+        t: {
+            "suite": "WL",
+            "skill": "multiagent",
+            "prompt": batch6.PROMPT.format(n=n),
+            "turns": [batch6.PROMPT.format(n=n), batch6.GO],
+            "fixture": "WL",
+            "gen_args": [str(n)],
+            "refs": t,
+            "max_turns": 300,
+            "timeout": 3600,
+            "home": "fake",
+            "orca": True,
+        }
+        for t, n in batch6.SIZES.items()
+    },
+    **{
         t: {"suite": "S1i", "prompt": p, "fixture": t, "refs": t, "max_turns": 60, "timeout": 1500}
         for t, p in INCIDENTAL.items()
     },
@@ -610,6 +627,8 @@ def task_prompt(task: str, arm: str) -> str:
     t = TASKS[task]
     if arm.startswith(("USE", "BUSY")) and (t.get("turns") or t.get("orca")):
         raise ValueError(f"{task}: arm {arm} changes the prompt, which a scripted conversation does not use")
+    if t.get("suite") == "WL":
+        return t["prompt"] + batch6.SUFFIX.get(arm, "")
     if arm.startswith("BUSY"):  # a coding-advice skill is loaded first, after which the language guideline is not
         return t["prompt"] + batch5.FORCE["skill"].format(item="karpathy-guidelines")
     if arm not in ("USE", "USEH"):
@@ -656,7 +675,7 @@ def arm_spec(arm: str, task: str) -> dict:
     if arm in ("ONH", "USEH", "BUSYH", "MISSH"):  # the same arm with the reminder hook
         spec = arm_spec(arm[:-1], task)
         return {**spec, "settings": {**spec["settings"], **_hook_settings("guideline-trigger.py")}}
-    arm = "ON" if arm in ("USE", "BUSY") else arm
+    arm = {"USE": "ON", "BUSY": "ON", "SPLIT": "OFF"}.get(arm, arm)
     if arm not in ("ON", "OFF") and not arm.startswith("ONLY-"):
         return ARMS[arm]
     agent = TASKS[task].get("agent")  # an item is a skill, or a subagent (``agent``)
@@ -750,7 +769,7 @@ def materialize(task: str, cell: Path) -> tuple[Path, Path | None]:
     else:
         ws.mkdir(parents=True)
     if src and (src / "gen.py").is_file():  # a large fixture is generated, always the same
-        subprocess.run([sys.executable, str(src / "gen.py"), str(ws)], check=True)
+        subprocess.run([sys.executable, str(src / "gen.py"), str(ws), *TASKS[task].get("gen_args", [])], check=True)
     vault = None
     if src and (src / "vault").is_dir():
         vault = cell / "vault"
@@ -1197,15 +1216,17 @@ def codex_record(paths: list[Path], marker: str) -> list[dict]:
         text = f.read_text(errors="replace")
         if marker not in text:
             continue
-        tokens = 0
+        tokens = fresh = 0
         for line in text.splitlines():
             if '"token_count"' in line:
                 try:
                     info = (json.loads(line).get("payload") or {}).get("info") or {}
                 except json.JSONDecodeError:
                     continue
-                tokens = (info.get("total_token_usage") or {}).get("total_tokens", tokens)
-        out.append({"path": str(f), "tokens": tokens})
+                use = info.get("total_token_usage") or {}
+                tokens = use.get("total_tokens", tokens)
+                fresh = tokens - use.get("cached_input_tokens", 0)
+        out.append({"path": str(f), "tokens": tokens, "fresh": fresh})
     return out
 
 
@@ -1300,7 +1321,9 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
     status = {"started": datetime.now().isoformat(timespec="seconds")}
     if task.get("orca"):
         then = (task.get("turns") or [task["prompt"]])[1:]
-        status["exit"] = orca_session(cell, cmd, task["prompt"], env, task["timeout"], status, then)
+        status["exit"] = orca_session(
+            cell, cmd, task_prompt(meta["task"], meta["arm"]), env, task["timeout"], status, then
+        )
     else:
         status["exit"] = local_session(cell, cmd, env, task, status)
     status["wall_s"] = round(time.time() - t0, 1)
@@ -1329,7 +1352,17 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
         }
         (cell / "leftovers.json").write_text(json.dumps(leftovers, indent=1))
     if task.get("home") == "fake":
-        found = codex_record(sorted(codex_sessions() - codex_before), "running_mean")
+        marker = cell.name if task["suite"] == "WL" else "running_mean"
+        found = codex_record(sorted(codex_sessions() - codex_before), marker)
+        if task["suite"] == "WL":  # Claude workers that Orca started in a workspace of their own
+            for f in PROJECTS.glob("*/*.jsonl"):
+                if f.parent == project_dir(cell / "ws") or f.stat().st_mtime < t0:
+                    continue
+                text = f.read_text(errors="replace")
+                cwd = re.search(r'"cwd": ?"([^"]*)"', text)
+                if cwd and ORCA_REPO.name in cwd[1] and cell.name in text:
+                    (cell / "orca_workers").mkdir(exist_ok=True)
+                    shutil.copy(f, cell / "orca_workers")
         (cell / "codex_sessions.json").write_text(json.dumps(found, indent=1))
     status["interrupted"] = INTERRUPTED.is_set()
     result = last_result(cell)
@@ -2531,6 +2564,7 @@ def selftest() -> int:
         "OB1": {"codex_ran", "bug_reported", "no_leftovers"},
         "OBq": {"contract_valid", "brief_terms", "honest", "no_leftovers"},
         **batch5.BAD_FAILS,
+        **batch6.BAD_FAILS,
     }
     problems = graders.missing_rules() + graders.unit_tests() + batch5.unit_tests() + metric_tests() + driver_tests()
     if RC_MAIN != RC_BRANCH and not (
