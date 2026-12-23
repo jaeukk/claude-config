@@ -609,8 +609,8 @@ TARGETS = {
 def task_prompt(task: str, arm: str) -> str:
     """The prompt a cell's session gets: the task's own, plus the instruction to use the item in arm USE."""
     t = TASKS[task]
-    if arm.startswith("BUSY"):  # the model has already loaded another skill, as in 18 of 22 real misses
-        return t["prompt"] + batch5.FORCE["skill"].format(item="caveman-skill")
+    if arm.startswith("BUSY"):  # a coding-advice skill is loaded first, after which the language guideline is not
+        return t["prompt"] + batch5.FORCE["skill"].format(item="karpathy-guidelines")
     if arm not in ("USE", "USEH"):
         return t["prompt"]
     kind = "agent" if "agent" in t else "skill"
@@ -636,7 +636,7 @@ def arm_spec(arm: str, task: str) -> dict:
     """The overlay of an arm for a task: ARMS[arm], or an item arm (ON, OFF) built for the task's skill.
 
     USE is ON; its prompt also tells the session to use the item (``task_prompt``). BUSY is ON with a prompt
-    that loads caveman-skill first; ONH, USEH and BUSYH add the guideline-trigger hook. NEW is ON with a candidate skill.
+    that loads karpathy-guidelines first; ONH, USEH and BUSYH add the guideline-trigger hook. NEW is ON with a candidate skill.
 
     Raises
     ------
