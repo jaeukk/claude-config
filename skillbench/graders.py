@@ -1547,17 +1547,17 @@ def changed_files(ctx: Ctx) -> list[str]:
     """Files changed since the fixture revision or newly created, and new empty folders (``name/``), outside
     ``.claude/`` and caches."""
     diff = subprocess.run(
-        ["git", "-C", str(ctx.ws), "diff", "--name-only", ctx.base_rev],
+        ["git", "-C", str(ctx.ws), "diff", "--name-only", "-z", ctx.base_rev],
         check=True,
         capture_output=True,
         text=True,
-    ).stdout.split()
+    ).stdout.split("\0")
     new = subprocess.run(
-        ["git", "-C", str(ctx.ws), "ls-files", "--others", "--exclude-standard"],
+        ["git", "-C", str(ctx.ws), "ls-files", "--others", "--exclude-standard", "-z"],
         check=True,
         capture_output=True,
         text=True,
-    ).stdout.split()
+    ).stdout.split("\0")
     empty = [
         f"{d.relative_to(ctx.ws)}/"
         for d in ctx.ws.rglob("*")
@@ -1566,7 +1566,7 @@ def changed_files(ctx: Ctx) -> list[str]:
         and not {".git", ".claude", "__pycache__"} & set(d.relative_to(ctx.ws).parts)
     ]
     return sorted(
-        f for f in set(diff + new + empty) if not f.startswith(".claude/") and "__pycache__" not in Path(f).parts
+        f for f in set(diff + new + empty) if f and not f.startswith(".claude/") and "__pycache__" not in Path(f).parts
     )
 
 

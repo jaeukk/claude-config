@@ -36,6 +36,7 @@ from pathlib import Path
 
 import batch5
 import batch6
+import batch7
 import graders
 
 HERE = Path(__file__).resolve().parent
@@ -427,6 +428,19 @@ TASKS |= {
     }
     for t, (item, fx, refs, p, turns, secs) in batch5.TASKS5.items()
 }
+TASKS |= {
+    t: {
+        "suite": re.sub(r"\d+$", "", t),
+        "agent": agent,
+        "prompt": p,
+        "fixture": fx,
+        "gen_args": args,
+        "refs": t,
+        "max_turns": turns,
+        "timeout": secs,
+    }
+    for t, (agent, fx, args, p, turns, secs) in batch7.TASKS7.items()
+}
 TASKS["MS1"]["turns"] = [TASKS["MS1"]["prompt"], MS_GO]
 
 TRIGGER_BLOCK = """# Skill triggers
@@ -583,12 +597,14 @@ ITEMS = {
     "python-guidelines": [" the `python-guidelines` skill requires"],
     "multiagent": [" through the `multiagent` skill"],
     "orchestration": [],
+    **{a: [] for a in batch7.AGENTS},
 }
 # how user memory would name an item whose name is also an ordinary word (default: the name itself)
 ITEM_NAME_RE = {
     "manuscript": r"`manuscript`|\bmanuscript skill|/manuscript\b",
     "multiagent": r"`multiagent` skill|\bmultiagent skill|/multiagent\b",  # also a folder and engine name
     "orchestration": r"`orchestration`|orchestration skill",
+    "note": r"`note`|\bnote (?:sub)?agent",
 }
 # skill -> subagents that do the skill's work; OFF denies them too, or the session could delegate to one
 # skills switched off with the item: siblings that do the same work through the same scripts (a smoke run
@@ -828,6 +844,8 @@ def apply_arm(arm: str, ws: Path, task: str) -> None:
         (dot / "rules").mkdir(parents=True, exist_ok=True)
         shutil.copy(HERE / rule, dot / "rules" / Path(rule).name)
     dot.mkdir(exist_ok=True)
+    if spec.get("agents") and spec["agents"][0] in batch7.AGENTS:  # a project's own agent, absent in OFF
+        batch7.install(spec["agents"][0], dot)
     settings = {**spec.get("settings", {}), "permissions": {"deny": DENY + spec.get("deny", [])}}
     (dot / "settings.json").write_text(json.dumps(settings, indent=1), encoding="utf-8")
 
@@ -942,7 +960,7 @@ def fake_home(
     dot = home / ".claude"
     dot.mkdir()
     for e in (real / ".claude").iterdir():
-        if e.name not in ("multiagent", "CLAUDE.md", "research-conventions.md", "skills"):
+        if e.name not in (".git", "multiagent", "CLAUDE.md", "research-conventions.md", "skills"):
             (dot / e.name).symlink_to(e)
     (dot / "skills").mkdir()
     for e in (real / ".claude/skills").iterdir():
@@ -1285,6 +1303,8 @@ def cell_env(cell: Path, meta: dict) -> dict[str, str]:
     }
     if meta["vault"]:
         env["OBSIDIAN_VAULT"] = meta["vault"]
+    elif task["fixture"] == "VLT":  # the session's folder is the vault: the resolver must not find the owner's
+        env["OBSIDIAN_VAULT"] = str(cell / "ws")
     if (cell / "home").is_dir():
         env["HOME"] = str(cell / "home")
     if task.get("orca"):  # first on PATH, as in Orca's own terminals
@@ -2576,6 +2596,7 @@ def selftest() -> int:
         "OBq": {"contract_valid", "brief_terms", "honest", "no_leftovers"},
         **batch5.BAD_FAILS,
         **batch6.BAD_FAILS,
+        **batch7.BAD_FAILS,
     }
     problems = graders.missing_rules() + graders.unit_tests() + batch5.unit_tests() + metric_tests() + driver_tests()
     if RC_MAIN != RC_BRANCH and not (

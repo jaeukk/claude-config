@@ -1,0 +1,13 @@
+talk, H. Varga, 17 dec 2026, "what survives at the percolation threshold"
+2d percolation. order parameter = P_inf, prob that a site is in the infinite cluster
+P_inf ~ (p - pc)^beta for p > pc, zero below
+beta = 5/63 in 2d, he said, exact (coulomb gas)
+corr length xi ~ |p-pc|^-nu , nu = 4/3
+site perc square lattice pc = 0.592746, no closed form. bond perc square lattice pc = 1/2 exact, from duality
+mean cluster size S ~ |p-pc|^-gamma, gamma = 43/18
+fractal dim of the critical cluster: D = d - beta/nu = 91/48 ~ 1.896
+correction after a question from the audience: beta is 5/36, slide had a typo
+hyperscaling check: 2 beta + gamma = d nu -> 10/36 + 43/18 = 96/36 = 8/3 ok
+finite size: at pc, P_L ~ L^(-beta/nu) = L^(-5/48). use that to get beta from boxes of different L
+his question to us: does the threshold shift if the occupied sites are hyperuniform? nobody knows, he thinks pc goes up
+TODO me: read broadbent & hammersley 1957
