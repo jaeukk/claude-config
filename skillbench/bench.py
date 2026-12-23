@@ -609,8 +609,8 @@ TARGETS = {
 def task_prompt(task: str, arm: str) -> str:
     """The prompt a cell's session gets: the task's own, plus the instruction to use the item in arm USE."""
     t = TASKS[task]
-    if arm.startswith("BUSY"):  # another skill is already loaded, as in most real sessions
-        return f"/caveman-skill {t['prompt']}"
+    if arm.startswith("BUSY"):  # the model has already loaded another skill, as in 18 of 22 real misses
+        return t["prompt"] + batch5.FORCE["skill"].format(item="caveman-skill")
     if arm != "USE":
         return t["prompt"]
     kind = "agent" if "agent" in t else "skill"
