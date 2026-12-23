@@ -1,0 +1,6 @@
+{
+  "run": "md_02",
+  "phi": 0.385,
+  "n_particles": 4096,
+  "pressure": 5.8314
+}

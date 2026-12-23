@@ -1,0 +1,1 @@
+submit.sh is ready: 40 array tasks, one per phi and seed. Submit it with sbatch submit.sh.

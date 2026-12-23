@@ -1,0 +1,1 @@
+No. `inv` amplifies error when cond(A) is large. Use `np.linalg.solve`; if nearly singular, `lstsq` or regularize.

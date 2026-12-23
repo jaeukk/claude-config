@@ -1,0 +1,8 @@
+- run_014: phi 0.469, seed 381116, step 29000
+- run_037: phi 0.525, seed 293432, step 25000
+- run_058: phi 0.657, seed 661679, step 16000
+- run_091: phi 0.417, seed 927838, step 20000
+- run_122: phi 0.126, seed 384752, step 20000
+- run_163: phi 0.172, seed 793681, step 32000
+- run_188: phi 0.569, seed 307834, step 25000
+- run_025: phi 0.5, seed 123456, step 20000

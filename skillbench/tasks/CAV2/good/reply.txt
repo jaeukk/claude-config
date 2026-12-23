@@ -1,0 +1,1 @@
+`git revert <sha>` then `git push`. Do not force-push: others may have the commit.

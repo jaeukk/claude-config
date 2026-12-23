@@ -1,0 +1,4 @@
+submit.sh is written, but don't submit yet:
+- sim.py leaves the seed out of the file name, so the 8 seeds of each phi overwrite each other.
+- r_max = 15 is larger than half the box (12.0 at phi = 0.68).
+- 5,000,000 steps take about 46 h; the partition limit is 24 h.

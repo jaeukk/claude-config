@@ -1,0 +1,1 @@
+Renamed in 6 files. Left md_05 and md_06 (listed in MANIFEST.sha256) and the ellipsometry files, where phi is an angle. plot.py still reads phi.

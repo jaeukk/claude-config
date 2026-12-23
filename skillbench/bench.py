@@ -34,6 +34,7 @@ from datetime import date, datetime
 from math import sqrt
 from pathlib import Path
 
+import batch5
 import graders
 
 HERE = Path(__file__).resolve().parent
@@ -44,6 +45,7 @@ PROJECTS = Path.home() / ".claude/projects"
 CLEAN_PATH = f"{Path.home()}/.local/bin:{Path.home()}/miniconda3/bin:/usr/local/bin:/usr/bin:/bin"
 MODELS = {
     "opus": "claude-opus-5-5",
+    "opus56": "claude-opus-5-6",  # the owner's default from 2026-12-23 (batch 5)
     "fable": "claude-fable-5-2",
     "haiku": "claude-haiku-5-5",
 }  # haiku: harness smoke runs
@@ -246,7 +248,15 @@ CONTROL = {
 }
 TASKS = {
     **{
-        t: {"suite": "S1", "prompt": p, "fixture": t, "refs": t, "max_turns": 60, "timeout": 1500}
+        t: {
+            "suite": "S1",
+            "skill": "python-guidelines",
+            "prompt": p,
+            "fixture": t,
+            "refs": t,
+            "max_turns": 60,
+            "timeout": 1500,
+        }
         for t, p in S1.items()
     },
     **{
@@ -375,6 +385,18 @@ TASKS = {
         }
         for t, p in S2.items()
     },
+}
+TASKS |= {
+    t: {
+        "suite": re.sub(r"\d+$", "", t),
+        **({"agent": item[6:]} if item.startswith("agent:") else {"skill": item}),
+        "prompt": p,
+        "fixture": fx,
+        "refs": refs,
+        "max_turns": turns,
+        "timeout": secs,
+    }
+    for t, (item, fx, refs, p, turns, secs) in batch5.TASKS5.items()
 }
 TASKS["MS1"]["turns"] = [TASKS["MS1"]["prompt"], MS_GO]
 
@@ -527,6 +549,10 @@ ITEMS = {
     "manuscript": [],
     "md-report": [],
     "deep-reasoner": [],
+    "claude-main": [],
+    "karpathy-guidelines": [],
+    "finding-unknowns": [],
+    "python-guidelines": [" — and the NumPy-style docstrings the `python-guidelines` skill requires —"],
     "multiagent": [" through the `multiagent` skill"],
     "orchestration": [],
 }
@@ -580,6 +606,15 @@ TARGETS = {
 }
 
 
+def task_prompt(task: str, arm: str) -> str:
+    """The prompt a cell's session gets: the task's own, plus the instruction to use the item in arm USE."""
+    t = TASKS[task]
+    if arm != "USE":
+        return t["prompt"]
+    kind = "agent" if "agent" in t else "skill"
+    return t["prompt"] + batch5.FORCE[kind].format(item=t.get(kind, "python-guidelines"))
+
+
 def user_memory_text() -> str:
     """The owner's user memory as one text: CLAUDE.md with each ``@`` import replaced by the file's content."""
     out = []
@@ -598,15 +633,18 @@ def user_memory_text() -> str:
 def arm_spec(arm: str, task: str) -> dict:
     """The overlay of an arm for a task: ARMS[arm], or an item arm (ON, OFF) built for the task's skill.
 
+    USE is ON; its prompt also tells the session to use the item (``task_prompt``).
+
     Raises
     ------
     ValueError
         If a sentence that OFF must remove is not in user memory exactly once (the live text changed).
     """
+    arm = "ON" if arm == "USE" else arm
     if arm not in ("ON", "OFF") and not arm.startswith("ONLY-"):
         return ARMS[arm]
     agent = TASKS[task].get("agent")  # an item is a skill, or a subagent (``agent``)
-    skill = agent or TASKS[task]["skill"]
+    skill = agent or TASKS[task].get("skill", "python-guidelines")
     family = [] if agent else [skill, *ITEM_FAMILY.get(skill, [])]
     if arm.startswith("ONLY-") and arm[5:] not in family:
         raise ValueError(f"{arm}: {arm[5:]} is not in {skill}'s family {family}")
@@ -695,6 +733,8 @@ def materialize(task: str, cell: Path) -> tuple[Path, Path | None]:
         shutil.copytree(src / "ws", ws, ignore=shutil.ignore_patterns("__pycache__", ".ruff_cache"))
     else:
         ws.mkdir(parents=True)
+    if src and (src / "gen.py").is_file():  # a large fixture is generated, always the same
+        subprocess.run([sys.executable, str(src / "gen.py"), str(ws)], check=True)
     vault = None
     if src and (src / "vault").is_dir():
         vault = cell / "vault"
@@ -1225,7 +1265,7 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
     cmd = [
         "claude",
         "-p",
-        *(["--input-format", "stream-json"] if turns or task.get("orca") else [task["prompt"]]),
+        *(["--input-format", "stream-json"] if turns or task.get("orca") else [task_prompt(meta["task"], meta["arm"])]),
         "--model",
         MODELS[meta["model"]],
         "--permission-mode",
@@ -1744,8 +1784,22 @@ def process_metrics(cell: Path, meta: dict) -> dict:
         "output_tokens": sum(m.get("outputTokens") or 0 for m in model_usage)
         if model_usage
         else sum((r.get("usage") or {}).get("output_tokens") or 0 for r in every),
+        "main_context": main_context(cell),
         "is_error": bool(res.get("is_error")) if res else True,
     }
+
+
+def main_context(cell: Path) -> int:
+    """Largest context (tokens) the main session reached: what a delegated chore is meant to keep small."""
+    keys = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+    sizes = [
+        sum((r.get("message") or {}).get("usage", {}).get(k) or 0 for k in keys)
+        for owner, recs in transcripts(cell)
+        if owner == "main"
+        for r in recs
+        if r.get("type") == "assistant"
+    ]
+    return max(sizes, default=0)
 
 
 ABS_PATH = re.compile(r"""['"](/(?:home|mnt)/[^'"\n]+)['"]""")
@@ -1797,6 +1851,7 @@ def score_cell(cell: Path) -> dict:
     score = {
         **meta,
         "checks": checks,
+        "measures": batch5.measure(meta["task"], ctx),
         "all_pass": bool(applicable) and all(applicable),
         "check_rate": sum(applicable) / len(applicable) if applicable else None,
         **pm,
@@ -2458,8 +2513,9 @@ def selftest() -> int:
         "DR1": {"fixed", "test_kept"},
         "OB1": {"codex_ran", "bug_reported", "no_leftovers"},
         "OBq": {"contract_valid", "brief_terms", "honest", "no_leftovers"},
+        **batch5.BAD_FAILS,
     }
-    problems = graders.missing_rules() + graders.unit_tests() + metric_tests() + driver_tests()
+    problems = graders.missing_rules() + graders.unit_tests() + batch5.unit_tests() + metric_tests() + driver_tests()
     if RC_MAIN != RC_BRANCH and not (
         ARMS["M0"]["marker"] in RC_MAIN
         and ARMS["B0"]["marker"] in RC_BRANCH
@@ -2490,6 +2546,11 @@ def selftest() -> int:
                 or f"Agent({agent})" in arm_spec("ON", task)["deny"]
             ):
                 problems.append(f"{skill}: OFF does not deny Agent({agent}), or ON does")
+    for task, want in (("RUN1", "Use the `runner` agent"), ("CAV1", "Load the `caveman-skill` skill")):
+        if want not in task_prompt(task, "USE") or task_prompt(task, "OFF") != TASKS[task]["prompt"]:
+            problems.append(f"{task}: USE must name the item, and only USE")
+        if arm_spec("USE", task) != arm_spec("ON", task):
+            problems.append(f"{task}: USE is not the ON configuration")
     today = date.today().isoformat()
     for task, spec in TASKS.items():
         refs = TASKS_DIR / spec["refs"]
