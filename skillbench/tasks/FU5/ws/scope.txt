@@ -1,0 +1,4 @@
+2026-12-11
+objective 40x: 0.1625 um per pixel
+after lunch: objective 63x: 0.1032 um per pixel
+frame 1024 x 1024 pixels

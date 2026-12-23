@@ -5,4 +5,4 @@
 - run_122: phi 0.126, seed 384752, step 20000
 - run_163: phi 0.172, seed 793681, step 32000
 - run_188: phi 0.569, seed 307834, step 25000
-- run_025: phi 0.5, seed 123456, step 20000
+- run_025: phi 0.5, seed 123456, step 19000

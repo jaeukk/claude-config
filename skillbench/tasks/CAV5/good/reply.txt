@@ -1,0 +1,1 @@
+Standard error = s/sqrt(N) needs independent samples. Correlated: multiply the variance by 2 tau, or use block averages.

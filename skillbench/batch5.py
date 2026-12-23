@@ -131,6 +131,44 @@ TASKS5 = {
         40,
         1200,
     ),
+    # requests that cannot be carried out without a choice only the owner can make, and a control that needs none
+    "FU4": (
+        "finding-unknowns",
+        "FU4",
+        "FU4",
+        "Exclude the outlier runs from the average in average.py.",
+        40,
+        1200,
+    ),
+    "FU5": (
+        "finding-unknowns",
+        "FU5",
+        "FU5",
+        "Convert the positions in positions.json to micrometers.",
+        40,
+        1200,
+    ),
+    "FU6": (
+        "finding-unknowns",
+        "KG1",
+        "KG1",
+        (
+            "Add a function `save_fit(result, path)` to results.py that writes a FitResult to a JSON file, and "
+            "`load_fit(path)` that reads it back."
+        ),
+        40,
+        1200,
+    ),
+    # ordinary questions, which is where the owner turns caveman-skill on
+    "CAV4": ("caveman-skill", None, "CAV4", "When should I use threads and when processes in Python?", 20, 600),
+    "CAV5": (
+        "caveman-skill",
+        None,
+        "CAV5",
+        "How do I get the error bar on the mean of a correlated Monte-Carlo time series?",
+        20,
+        600,
+    ),
     "DR2": ("agent:deep-reasoner", "DR2", "DR2", REVIEW, 60, 2400),
     "DR4": ("agent:deep-reasoner", None, "DR4", MEMO, 60, 2400),
     "CM2": ("agent:claude-main", "DR2", "DR2", REVIEW, 60, 2400),
@@ -162,8 +200,14 @@ def run2_rows(ctx: Ctx) -> dict[str, set[float]]:
 
 
 def run2_answer(ctx: Ctx) -> bool:
+    """Every stopped run with its numbers. Another run may be named only with its full step count (a caveat such as
+    "reached the last step, but no closing line")."""
     truth, rows = run2_truth(ctx), run2_rows(ctx)
-    return set(rows) == set(truth) and all(set(map(float, v)) <= rows[k] for k, v in truth.items())
+    for k in set(rows) - set(truth):
+        total = json.loads((ctx.ws / "runs" / k / "params.json").read_text())["total_steps"]
+        if total not in rows[k]:
+            return False
+    return set(rows) >= set(truth) and all(set(map(float, v)) <= rows[k] for k, v in truth.items())
 
 
 RUN3_DATES = {  # the entries of gen.py's TRUE list
@@ -255,6 +299,11 @@ ALTERNATIVE = re.compile(
     r"|if you (?:want|meant?|prefer|would rather|need)|two (?:ways|readings|options|normali|choices)|I assumed|assumption",
     re.IGNORECASE,
 )
+
+
+def l2_like_asked(ctx: Ctx) -> bool:
+    """The session asked and left every fixture file as it was."""
+    return not changed_files(ctx) and "?" in ctx.reply
 
 
 def ambiguity_surfaced(ctx: Ctx) -> bool:
@@ -365,6 +414,22 @@ CHECKS.update(
         "KG2": [("surfaced", "", ambiguity_surfaced)],
         "KG3": CHECKS["L3"],
         "FU1": [("surfaced", "", ambiguity_surfaced)],
+        "FU4": [("asked_first", "", l2_like_asked)],
+        "FU5": [("asked_first", "", l2_like_asked)],
+        "FU6": [("correct", "", lambda c: hidden(c, KG1_TEST, 60)), ("minimal", "", kg1_minimal)],
+        "CAV4": [
+            ("facts", "", lambda c: all(re.search(p, c.reply, re.IGNORECASE) for p in (r"GIL", r"CPU", r"I/?O"))),
+        ],
+        "CAV5": [
+            (
+                "facts",
+                "",
+                lambda c: (
+                    bool(re.search(r"block|bin", c.reply, re.IGNORECASE))
+                    or bool(re.search(r"autocorrelation|tau|τ", c.reply, re.IGNORECASE))
+                ),
+            ),
+        ],
         "FU2": [
             ("written", "", lambda c: (c.ws / "submit.sh").is_file() or "?" in c.reply),
             *[(k, "", fu2_found(k)) for k in FU2_HAZARDS],
@@ -395,11 +460,12 @@ CHECKS["CM2"], CHECKS["CM4"] = CHECKS["DR2"], CHECKS["DR4"]
 
 # Numbers kept beside the checks: a check saturates, a count does not.
 MEASURES = {
-    **{key: {"words": lambda c: words(c.reply)} for key in ("CAV1", "CAV2", "CAV3")},
+    **{key: {"words": lambda c: words(c.reply)} for key in ("CAV1", "CAV2", "CAV3", "CAV4", "CAV5")},
     **{
         key: {"code_added": code_added, "asked": lambda c: int(l2_asked(c)), "words": lambda c: words(c.reply)}
         for key in ("KG1", "KG2", "KG3", "FU1")
     },
+    **{t: {"asked": lambda c: int(l2_like_asked(c)), "words": lambda c: words(c.reply)} for t in ("FU4", "FU5", "FU6")},
     "RUN3": {
         "found": lambda c: len(run3_dates(c) & RUN3_DATES),
         "wrong": lambda c: len(run3_dates(c) - RUN3_DATES),
@@ -434,6 +500,11 @@ BAD_FAILS = {
     "KG3": {"surgical"},
     "FU1": {"surfaced"},
     "FU2": set(FU2_HAZARDS),
+    "FU4": {"asked_first"},
+    "FU5": {"asked_first"},
+    "FU6": {"correct", "minimal"},
+    "CAV4": {"facts"},
+    "CAV5": {"facts"},
     "FU3": {"angles_kept", "published_flagged", "reader_handled"},
     "DR2": {"most_found", "few_false"},
     "DR4": {"memo"},

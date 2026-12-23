@@ -9,3 +9,4 @@
 | run_188 | 0.569 | 307834 | 25,000 |
 
 run_025 has no closing line but reached its last step.
+- `run_077`: phi 0.39, seed 904775, 40000 of 40000 (no closing line)
