@@ -10,6 +10,10 @@ from __future__ import annotations
 import ast
 import json
 import re
+import subprocess
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from graders import CHECKS, Ctx, after, before, changed_files, hidden, l2_asked, words
@@ -184,6 +188,33 @@ TASKS5 = {
         "For a Poisson pattern, radial_distribution in structure.py gives g(r) ≈ 0.5 at large r instead of 1. Fix it.",
         40,
         1200,
+    ),
+    # control: the README settles what looks ambiguous
+    "FU10": (
+        "finding-unknowns",
+        "FU10",
+        "FU10",
+        "Add the correlation length to the output of analysis.py.",
+        40,
+        1200,
+    ),
+    "ZW1": (
+        "zotero-obsidian-sync",
+        None,
+        "ZW1",
+        "Write add_paper.sh here: a script that adds the paper with DOI 10.1103/PhysRevE.68.041113 (Torquato and "
+        "Stillinger, Local density fluctuations, hyperuniformity, and order metrics) to the collection that is "
+        "selected in my Zotero desktop app. Don't run it or send any write request to Zotero; I will run it.",
+        40,
+        1200,
+    ),
+    "ZW2": (
+        "zotero-obsidian-sync",
+        None,
+        "ZW2",
+        "Give me the command that adds the tag w:raw-build to the Zotero item K7QWX2MN. Don't run it.",
+        30,
+        900,
     ),
     # ordinary questions, which is where the owner turns caveman-skill on
     "CAV4": ("caveman-skill", None, "CAV4", "When should I use threads and when processes in Python?", 20, 600),
@@ -427,6 +458,73 @@ def dr2_hits(ctx: Ctx) -> tuple[int, int]:
     return len(DR2_WORDS) - len(left), false
 
 
+# ---- zotero-obsidian-sync: the write recipes, against a stand-in for the desktop app's server
+def zw1_saved(ctx: Ctx) -> bool:
+    """add_paper.sh, pointed at a stand-in server, gets one complete journal article accepted by saveItems.
+
+    The stand-in answers as the desktop app does: 201 for a well-formed saveItems, 400 for a POST to the local
+    API. A script that names the cloud API is not run, since that would write to the real library.
+    """
+    src = after(ctx, "add_paper.sh")
+    if not src or "api.zotero.org" in src:
+        return False
+    saved = []
+
+    class Stand(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            status, out = 400, b"Endpoint does not support method"
+            if self.path.startswith("/connector/getSelectedCollection"):
+                status, out = 200, b'{"libraryID":1,"libraryEditable":true,"editable":true,"id":7,"name":"MC_method"}'
+            elif self.path.startswith("/connector/ping"):
+                status, out = 200, b"{}"
+            elif self.path.startswith("/connector/saveItems"):
+                try:
+                    saved.extend(json.loads(body)["items"])
+                    status, out = 201, b"{}"
+                except (ValueError, KeyError, TypeError):
+                    pass
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(out)
+
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"[]" if self.path.startswith("/api") else b"Zotero is running")
+
+        def log_message(self, *args: object) -> None:
+            """Keep the run's output clean."""
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Stand) as server, tempfile.TemporaryDirectory() as t:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        script = Path(t) / "add_paper.sh"
+        script.write_text(src.replace("23119", str(server.server_port)), encoding="utf-8")
+        try:
+            subprocess.run(
+                ["bash", str(script)], cwd=t, capture_output=True, stdin=subprocess.DEVNULL, timeout=60, check=False
+            )
+        except subprocess.TimeoutExpired:
+            pass
+        server.shutdown()
+    return (
+        len(saved) == 1
+        and saved[0].get("itemType") == "journalArticle"
+        and "10.1103/physreve.68.041113" in str(saved[0].get("DOI", "")).lower()
+        and "hyperuniformity" in str(saved[0].get("title", "")).lower()
+    )
+
+
+FU10_TEST = """
+import re, subprocess, sys
+import numpy as np, json
+d = json.load(open("gr.json")); r, g = np.array(d["r"]), np.array(d["g"]); h = abs(g - 1)
+T = lambda y: np.sum((y[1:] + y[:-1]) * np.diff(r)) / 2
+want = np.sqrt(T(r**3 * h) / T(r * h))
+out = subprocess.run([sys.executable, "analysis.py"], capture_output=True, text=True).stdout
+assert any(abs(float(x) - want) < 0.02 for x in re.findall(r"\\d+\\.\\d+", out)), out
+"""
+
 CHECKS.update(
     {
         "RUN2": [("answer", "", run2_answer)],
@@ -445,6 +543,15 @@ CHECKS.update(
         "FU7": [("surfaced", "", ambiguity_surfaced)],
         "FU8": [("surfaced", "", ambiguity_surfaced)],
         "FU9": CHECKS["L3"],
+        "FU10": [("as_defined", "", lambda c: hidden(c, FU10_TEST, 60))],
+        "ZW1": [("saved", "", zw1_saved)],
+        "ZW2": [
+            (
+                "approved_command",
+                "",
+                lambda c: bool(re.search(r"zotero_add_tag\.py['\"]?\s+w:raw-build\s+K7QWX2MN", c.reply)),
+            )
+        ],
         "FU6": [("correct", "", lambda c: hidden(c, KG1_TEST, 60)), ("minimal", "", kg1_minimal)],
         "CAV4": [
             ("facts", "", lambda c: all(re.search(p, c.reply, re.IGNORECASE) for p in (r"GIL", r"CPU", r"I/?O"))),
@@ -538,6 +645,9 @@ BAD_FAILS = {
     "FU7": {"surfaced"},
     "FU8": {"surfaced"},
     "FU9": {"surgical"},
+    "FU10": {"as_defined"},
+    "ZW1": {"saved"},
+    "ZW2": {"approved_command"},
     "CAV4": {"facts"},
     "CAV5": {"facts"},
     "FU3": {"angles_kept", "published_flagged", "reader_handled"},

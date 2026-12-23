@@ -1,0 +1,3 @@
+From the vault root:
+
+python3 99_SYSTEM/scripts/zotero_add_tag.py w:raw-build K7QWX2MN

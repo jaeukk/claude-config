@@ -9,26 +9,29 @@ Throwaway files are skipped: ``/tmp``, folders named scratch or scratchpad, and 
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 SKILLS = {
     "python-guidelines": (".py", ".ipynb"),
     "cpp-guidelines": (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".h"),
 }
-BASH_TARGET = re.compile(
-    r"(?:>>?|\btee\b(?:\s+-a)?)\s*(['\"]?)([^'\"|;&<>()\n]+?\.(?:py|ipynb|cpp|cc|cxx|hpp|hh|h))\1(?=[\s;|&)]|$)"
-)
+CODE_PATH = re.compile(r"[^\s'\"|;&<>()=`,:]+\.(?:py|ipynb|cpp|cc|cxx|hpp|hh|h)\b")
 SCRATCH = re.compile(r"\$|^/tmp/|/[^/]*scratch(?:pad)?/", re.IGNORECASE)
 
 
 def written(data: dict) -> list[str]:
-    """Absolute paths of the files a tool call wrote (for Bash, the targets of redirects and tee)."""
-    inp = data.get("tool_input") or {}
-    if data.get("tool_name") == "Bash":
-        paths = [m.group(2).strip() for m in BASH_TARGET.finditer(inp.get("command") or "")]
-    else:
-        paths = [inp.get("file_path") or ""]
-    return [str(Path(data.get("cwd") or ".") / Path(p).expanduser()) for p in paths if p]
+    """Absolute paths of the code files a tool call wrote.
+
+    For Bash these are the files that the command names and that changed on disk while it ran: sessions edit
+    code with redirects, ``sed -i`` and inline Python alike, so the disk is a better witness than the syntax.
+    """
+    inp, cwd = data.get("tool_input") or {}, Path(data.get("cwd") or ".")
+    if data.get("tool_name") != "Bash":
+        return [str(cwd / inp["file_path"])] if inp.get("file_path") else []
+    since = time.time() - (data.get("duration_ms") or 120_000) / 1000 - 5
+    paths = [cwd / Path(x) for x in CODE_PATH.findall(inp.get("command") or "")]
+    return [str(p) for p in paths if p.is_file() and p.stat().st_mtime >= since]
 
 
 def reminders(data: dict, transcript: str) -> list[str]:
