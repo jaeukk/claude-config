@@ -26,7 +26,8 @@ def proj(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def call(cwd: Path, tool: str, transcript: str = "", **inp: str) -> list[str]:
     """Reminders for one tool call that took 0.1 s."""
-    return trigger.reminders({"tool_name": tool, "tool_input": inp, "cwd": str(cwd), "duration_ms": 100}, transcript)
+    data = {"tool_name": tool, "tool_input": inp, "cwd": str(cwd), "duration_ms": 100}
+    return trigger.reminders([p for p in trigger.written(data) if not trigger.SCRATCH.search(p)], transcript)
 
 
 @pytest.mark.parametrize(
@@ -34,6 +35,7 @@ def call(cwd: Path, tool: str, transcript: str = "", **inp: str) -> list[str]:
     [
         ("Write", {"file_path": "/home/u/proj/a.py"}, "python-guidelines"),
         ("Edit", {"file_path": "/home/u/proj/src/a.hpp"}, "cpp-guidelines"),
+        ("NotebookEdit", {"notebook_path": "/home/u/proj/a.ipynb"}, "python-guidelines"),
         ("Bash", {"command": "cat > new.py <<'E'\nx=1\nE"}, "python-guidelines"),
         ("Bash", {"command": "python3 - <<'E'\np='new.hpp'\nopen(p,'w').write(s)\nE"}, "cpp-guidelines"),
         ("Bash", {"command": "sed -i 's/1/2/' new.py old.py"}, "python-guidelines"),

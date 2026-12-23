@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PostToolUse(Write|Edit|MultiEdit|Bash) hook: name the coding guideline a session wrote code without loading.
+"""PostToolUse(Write|Edit|MultiEdit|NotebookEdit|Bash) and PostToolUseFailure(Bash) hook: name the coding guideline a session wrote code without loading.
 
 A session that has already loaded one skill rarely loads the next one by its description, so the first write of
 a Python or C++ file is the trigger instead. The reminder is given once per session and skill; it never blocks.
@@ -28,19 +28,21 @@ def written(data: dict) -> list[str]:
     """
     inp, cwd = data.get("tool_input") or {}, Path(data.get("cwd") or ".")
     if data.get("tool_name") != "Bash":
-        return [str(cwd / inp["file_path"])] if inp.get("file_path") else []
-    since = time.time() - (data.get("duration_ms") or 120_000) / 1000 - 5
+        path = inp.get("file_path") or inp.get("notebook_path")
+        return [str(cwd / path)] if path else []
+    since = time.time() - (data.get("duration_ms") or 0) / 1000 - 2
     paths = [cwd / Path(x) for x in CODE_PATH.findall(inp.get("command") or "")]
     return [str(p) for p in paths if p.is_file() and p.stat().st_mtime >= since]
 
 
-def reminders(data: dict, transcript: str) -> list[str]:
+def reminders(paths: list[str], transcript: str) -> list[str]:
     """One sentence per guideline that covers a written file and that the transcript shows neither loaded nor named."""
     out = []
     for skill, suffixes in SKILLS.items():
-        path = next((p for p in written(data) if p.endswith(suffixes) and not SCRATCH.search(p)), None)
-        loaded = re.search(rf'"skill": ?"{skill}"|<command-name>/?{skill}<|has not loaded `{skill}`', transcript)
-        if path and not loaded:
+        path = next((p for p in paths if p.endswith(suffixes)), None)
+        if path and not re.search(
+            rf'"skill": ?"{skill}"|<command-name>/?{skill}<|has not loaded `{skill}`', transcript
+        ):
             out.append(
                 f"This session wrote {path} but has not loaded `{skill}`, the owner's standard for that language. "
                 "Load it with the Skill tool now, then bring the code you wrote in line with it."
@@ -51,13 +53,17 @@ def reminders(data: dict, transcript: str) -> list[str]:
 def main() -> None:
     """Read the hook input on stdin and print the reminders as additionalContext."""
     data = json.load(sys.stdin)
+    paths = [p for p in written(data) if not SCRATCH.search(p)]
+    if not any(p.endswith(s) for p in paths for ss in SKILLS.values() for s in ss):
+        return  # most calls: the transcript is not read
     try:
         transcript = Path(data.get("transcript_path") or "").read_text(encoding="utf-8", errors="replace")
     except OSError:  # no transcript to check: a reminder may repeat, which is harmless
         transcript = ""
-    out = reminders(data, transcript)
+    out = reminders(paths, transcript)
     if out:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n".join(out)}}))
+        event = data.get("hook_event_name") or "PostToolUse"
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": "\n".join(out)}}))
 
 
 if __name__ == "__main__":

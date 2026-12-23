@@ -419,12 +419,11 @@ MATH_LINE = """# Always-on rules
 
 
 def _hook_settings(script: str = "python-check.py") -> dict:
-    cmd = f"python3 {ROOT / 'hooks' / script}"
-    return {
-        "hooks": {
-            "PostToolUse": [{"matcher": "Write|Edit|MultiEdit|Bash", "hooks": [{"type": "command", "command": cmd}]}]
-        }
-    }
+    hooks = [{"type": "command", "command": f"python3 {ROOT / 'hooks' / script}"}]
+    on = {"PostToolUse": [{"matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash", "hooks": hooks}]}
+    if script == "guideline-trigger.py":  # a command that wrote a file and then failed, such as an edit plus a test
+        on["PostToolUseFailure"] = [{"matcher": "Bash", "hooks": hooks}]
+    return {"hooks": on}
 
 
 def _core_text() -> str:
@@ -609,6 +608,8 @@ TARGETS = {
 def task_prompt(task: str, arm: str) -> str:
     """The prompt a cell's session gets: the task's own, plus the instruction to use the item in arm USE."""
     t = TASKS[task]
+    if arm.startswith(("USE", "BUSY")) and (t.get("turns") or t.get("orca")):
+        raise ValueError(f"{task}: arm {arm} changes the prompt, which a scripted conversation does not use")
     if arm.startswith("BUSY"):  # a coding-advice skill is loaded first, after which the language guideline is not
         return t["prompt"] + batch5.FORCE["skill"].format(item="karpathy-guidelines")
     if arm not in ("USE", "USEH"):
