@@ -37,6 +37,7 @@ from pathlib import Path
 import batch5
 import batch6
 import batch7
+import batch8
 import graders
 
 HERE = Path(__file__).resolve().parent
@@ -439,7 +440,7 @@ TASKS |= {
         "max_turns": turns,
         "timeout": secs,
     }
-    for t, (agent, fx, args, p, turns, secs) in batch7.TASKS7.items()
+    for t, (agent, fx, args, p, turns, secs) in (batch7.TASKS7 | batch8.TASKS8).items()
 }
 TASKS["MS1"]["turns"] = [TASKS["MS1"]["prompt"], MS_GO]
 
@@ -704,6 +705,8 @@ def arm_spec(arm: str, task: str) -> dict:
         else:
             text = (HERE / f"candidates/{name}.md").read_text(encoding="utf-8")
         return {**spec, "hide": [name], "files": {**spec["files"], f"skills/{name}/SKILL.md": text}}
+    if arm == "MAP":  # the vault's memo agents are off; a short map, an image rule and a lookup script replace them
+        return batch8.map_overlay(arm_spec("OFF", task))
     if arm in ("ONH", "USEH", "BUSYH", "MISSH"):  # the same arm with the reminder hook
         spec = arm_spec(arm[:-1], task)
         return {**spec, "settings": {**spec["settings"], **_hook_settings("guideline-trigger.py")}}
@@ -850,6 +853,8 @@ def apply_arm(arm: str, ws: Path, task: str) -> None:
     dot.mkdir(exist_ok=True)
     if spec.get("agents") and spec["agents"][0] in batch7.AGENTS:  # a project's own agent, absent in OFF
         batch7.install(spec["agents"][0], dot)
+    if task in batch8.TASKS8:
+        batch8.install(arm, dot)
     if arm == "NEW" and "agent" in TASKS[task]:  # a project agent takes precedence over the user's of that name
         (dot / "agents").mkdir(parents=True, exist_ok=True)
         shutil.copy(HERE / f"candidates/{TASKS[task]['agent']}.md", dot / "agents")
@@ -1310,7 +1315,10 @@ def cell_env(cell: Path, meta: dict) -> dict[str, str]:
     }
     if meta["vault"]:
         env["OBSIDIAN_VAULT"] = meta["vault"]
-    elif task["fixture"] == "VLT":  # the session's folder is the vault: the resolver must not find the owner's
+    elif task["fixture"] in (
+        "VLT",
+        "VMAP",
+    ):  # the session's folder is the vault: the resolver must not find the owner's
         env["OBSIDIAN_VAULT"] = str(cell / "ws")
     if (cell / "home").is_dir():
         env["HOME"] = str(cell / "home")
@@ -2604,6 +2612,7 @@ def selftest() -> int:
         **batch5.BAD_FAILS,
         **batch6.BAD_FAILS,
         **batch7.BAD_FAILS,
+        **batch8.BAD_FAILS,
     }
     problems = graders.missing_rules() + graders.unit_tests() + batch5.unit_tests() + metric_tests() + driver_tests()
     if RC_MAIN != RC_BRANCH and not (
