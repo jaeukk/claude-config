@@ -1,0 +1,91 @@
+{
+ "01": {
+  "value": 1.9388962972393488e-05,
+  "confidence": 0.95,
+  "reason": "Moments of signs with fixed sum; exact quadrature over the phase."
+ },
+ "02": {
+  "value": 2.279726631952601,
+  "confidence": 0.95,
+  "reason": "Moments of signs with fixed sum; exact quadrature over the phase."
+ },
+ "03": {
+  "value": 0.04076114167423166,
+  "confidence": 0.95,
+  "reason": "Moments of signs with fixed sum; exact quadrature over the phase."
+ },
+ "04": {
+  "value": 0.04090804436510101,
+  "confidence": 0.95,
+  "reason": "Moments of signs with fixed sum; exact quadrature over the phase."
+ },
+ "05": {
+  "value": 0.022174629110903624,
+  "confidence": 0.95,
+  "reason": "Moments of signs with fixed sum; exact quadrature over the phase."
+ },
+ "06": {
+  "value": 0.000289351851851852,
+  "confidence": 0.95,
+  "reason": "Moments of signs with fixed sum; exact quadrature over the phase."
+ },
+ "07": {
+  "value": 2956.602889349063,
+  "confidence": 0.95,
+  "reason": "Moments of signs with fixed sum; exact quadrature over the phase."
+ },
+ "08": {
+  "value": 906813.6260673789,
+  "confidence": 0.95,
+  "reason": "Moments of signs with fixed sum; exact quadrature over the phase."
+ },
+ "09": {
+  "value": -0.0005149085097001706,
+  "confidence": 0.95,
+  "reason": "Moments of signs with fixed sum; exact quadrature over the phase."
+ },
+ "10": {
+  "value": 5.6051923409721736e-05,
+  "confidence": 0.95,
+  "reason": "Moments of signs with fixed sum; exact quadrature over the phase."
+ },
+ "11": {
+  "value": 5.293690072983301e-05,
+  "confidence": 0.95,
+  "reason": "Moments of signs with fixed sum; exact quadrature over the phase."
+ },
+ "12": {
+  "value": 3.676558676677735e-07,
+  "confidence": 0.95,
+  "reason": "Moments of signs with fixed sum; exact quadrature over the phase."
+ },
+ "13": {
+  "value": 0.303115625910049,
+  "confidence": 0.95,
+  "reason": "Moments of signs with fixed sum; exact quadrature over the phase."
+ },
+ "14": {
+  "value": -2.663873418697812e-05,
+  "confidence": 0.95,
+  "reason": "Moments of signs with fixed sum; exact quadrature over the phase."
+ },
+ "15": {
+  "value": {
+   "pairs": [
+    17,
+    17,
+    17,
+    17,
+    17,
+    17,
+    17,
+    17,
+    17,
+    17
+   ],
+   "variance": 1.099856568466817e-07
+  },
+  "confidence": 0.95,
+  "reason": "Moments of signs with fixed sum; exact quadrature over the phase."
+ }
+}

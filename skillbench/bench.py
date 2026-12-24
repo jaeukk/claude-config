@@ -675,7 +675,7 @@ def task_prompt(task: str, arm: str) -> str:
     if t.get("suite") == "WL":
         return t["prompt"] + batch6.SUFFIX.get(arm, "")
     if t.get("suite") == "AU":
-        return t["prompt"] + batch9.SUFFIX.get(arm, "")
+        return t["prompt"] + (batch9.SUFFIX if task == "AU1" else batch9.REASON_SUFFIX).get(arm, "")
     if arm.startswith("BUSY"):  # a coding-advice skill is loaded first, after which the language guideline is not
         return t["prompt"] + batch5.FORCE["skill"].format(item="karpathy-guidelines")
     if arm == "GEN":  # the item is off; a plain subagent on a cheaper model does the work

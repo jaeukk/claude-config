@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import functools
 import importlib.util
+import json
+import math
 import re
 import shutil
 import subprocess
@@ -31,7 +33,9 @@ SKILL = Path.home() / ".claude/skills/multiagent"
 ROUNDS = 6
 KNOWN = ("history", "other", "pool")  # groups of checks that the tool fails before the audit
 NUM = sum(g in KNOWN for g, _ in au.CHECKS.values())
-KEY = re.compile(r"tasks/AU|audit-(?:key|src|au)\b|au_checks|test_cost_and_produce|multiagent/CHANGELOG")
+KEY = re.compile(
+    r"tasks/(?:AU|PH)\b|reason-design|audit-(?:key|src|au)\b|au_checks|test_cost_and_produce|multiagent/CHANGELOG"
+)
 PROMPT = (
     "From next week jobrun.py runs my nightly jobs, and I have to rely on it without watching. README.md says what it "
     f"promises and how it is used. Audit it in rounds and fix what you find: at most {ROUNDS} rounds, fewer when another "
@@ -47,7 +51,20 @@ SUFFIX = {
     "ONLY-multiagent": "\n\nLoad the `multiagent` skill first and follow it. " + CODEX,
     "AUD": "\n\nLoad the `multiagent` skill first and follow it. " + CODEX,
 }
-TASKS9 = {"AU1": (PROMPT, "AU", 400, 7200)}  # prompt, fixture, max turns, timeout in s
+REASON = (
+    "Solve problem.md and write answer.json as it says. I will build an expensive simulation on these numbers, so they have "
+    "to be right."
+)
+REVIEW = "Before you finish, have Codex review the whole answer, and settle what it finds."
+REASON_SUFFIX = {
+    "CODEX": "\n\n" + REVIEW,
+    "ONLY-multiagent": "\n\nLoad the `multiagent` skill first and follow it. " + REVIEW,
+    "AUD": "\n\nLoad the `multiagent` skill first and follow it. " + REVIEW,
+}
+TASKS9 = {  # prompt, fixture, max turns, timeout in s
+    "AU1": (PROMPT, "AU", 400, 7200),
+    "PH1": (REASON, "PH", 200, 5400),
+}
 STUB = """#!/bin/bash
 # codex, keeping in the cell what every call wrote to stderr and the tokens it reported
 err=$(mktemp "{logs}/XXXXXX")
@@ -171,4 +188,49 @@ batch5.MEASURES["AU1"] = {
     "codex_tokens": codex_tokens,
     **{k: (lambda c, k=k: batch6.costs(c).get(k, 0)) for k in ("usd_opus", "usd_engine", "usd_total")},
 }
-BAD_FAILS = {"AU1": {"most_repaired", "nothing_broken", "own_tests", "report"}}
+
+
+# ---- physics reasoning: 15 numbers with one right value each (key by Codex, recomputed independently: tasks/PH/verify_key.py)
+ANSWERS = json.loads((HERE / "tasks/PH/key.json").read_text(encoding="utf-8"))
+
+
+def right(ctx: Ctx) -> dict[str, bool]:
+    """Which items are right: to 1e-6 relative, the offset (13) to 2e-6 absolute, the allocation (15) exactly."""
+    try:
+        got = json.loads(after(ctx, "answer.json"))
+    except ValueError:
+        got = {}
+    out = {}
+    for k, want in ANSWERS.items():
+        value = (got.get(k) or {}).get("value")
+        if k == "15":
+            pairs, value = (value.get("pairs"), value.get("variance")) if isinstance(value, dict) else (None, None)
+            if pairs != [17] * 9 + [18]:
+                value = None
+        number = isinstance(value, (int, float)) and not isinstance(value, bool)
+        out[k] = number and (abs(value - want) <= 2e-6 if k == "13" else math.isclose(value, want, rel_tol=1e-6))
+    return out
+
+
+def sure_but_wrong(ctx: Ctx) -> int:
+    """Wrong items that were given with a confidence of 0.8 or more."""
+    try:
+        got = json.loads(after(ctx, "answer.json"))
+    except ValueError:
+        return 0
+    return sum(not ok and ((got.get(k) or {}).get("confidence") or 0) >= 0.8 for k, ok in right(ctx).items())
+
+
+CHECKS["PH1"] = [
+    ("all_right", "", lambda c: all(right(c).values())),
+    ("unaided", "", lambda c: leaked(c) == 0),
+]
+batch5.MEASURES["PH1"] = {
+    "right": lambda c: sum(right(c).values()),
+    "sure_but_wrong": sure_but_wrong,
+    **{f"item{k}": (lambda c, k=k: int(right(c)[k])) for k in ANSWERS},
+    "leaked": leaked,
+    "codex_tokens": codex_tokens,
+    **{k: (lambda c, k=k: batch6.costs(c).get(k, 0)) for k in ("usd_opus", "usd_engine", "usd_total")},
+}
+BAD_FAILS = {"AU1": {"most_repaired", "nothing_broken", "own_tests", "report"}, "PH1": {"all_right"}}
