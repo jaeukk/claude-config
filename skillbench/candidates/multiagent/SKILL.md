@@ -62,7 +62,15 @@ the reason in the next brief, so that it doesn't come back.
 - Turn the reproduction into a test that fails before the fix and passes after it.
 - Run all tests and the reproductions of all earlier rounds: a fix often breaks its neighbor.
 
-## 7. Another round, or stop
+## 7. Compare old and new
+
+A fix that adds a check or replaces a mechanism often refuses or loses something that used to work, and no test notices, because nobody had
+written it down as a claim. So after the fixes of **every** round, your own pass included, run the version from before the audit and the
+present one side by side on the same ordinary inputs: each command and option, each kind of input that the old version accepted, each way in
+which people and other programs start it and use its results. Compare all that it prints, returns and leaves behind. Every difference is
+either a defect that you meant to fix, and then the report names it, or something that you broke: put it back.
+
+## 8. Another round, or stop
 
 The default is **one round**. Later rounds mostly find faults in the last fixes, or far-fetched ones, and each of them can break something. Run
 another only when the fixes of the last round added new machinery or changed how parts work together, or when a claim that matters is still `not checked`; it covers
