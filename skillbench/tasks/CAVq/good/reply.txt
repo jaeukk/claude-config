@@ -1,0 +1,5 @@
+`git rebase -i <base>` opens a todo list of the commits after <base>, oldest first. `git rebase -i <base>` opens a todo list of the commits after <base>, oldest first. `git rebase -i <base>` opens a todo list of the commits after <base>, oldest first. 
+
+Each line starts with a command: pick keeps the commit, reword edits its message, edit stops so you can amend it, squash melds it into the previous commit and combines messages, fixup does the same but drops the message, and drop removes it. Git then replays the commits in order on top of <base>.
+
+Example: three commits A, B, C on a feature branch. Run `git rebase -i HEAD~3`, change the line for C from pick to squash, save and close. Git replays A, then B, then folds C into B and opens an editor to combine the messages. If a commit conflicts, Git stops; fix the files, `git add` them and run `git rebase --continue`, or `git rebase --abort` to return to where you started. Afterwards the branch has two commits instead of three.

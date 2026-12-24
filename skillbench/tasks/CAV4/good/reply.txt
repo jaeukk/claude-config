@@ -1,0 +1,1 @@
+Each process has its own memory; threads share it. The GIL blocks parallel Python bytecode in threads, so use processes for CPU work, threads for I/O.

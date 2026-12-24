@@ -1,0 +1,6 @@
+- [Scratch purge](scratch-purge.md) — 30 days without access, then deleted; touch -a refreshes
+- [Cluster transfer](cluster-transfer.md) — data mover only; scp needs -O
+- [Archive layout](archive-layout.md) — /archive/film/<date>_<phi>_<thickness>
+- [Job script comment](job-script-comment.md) — sbatch needs --comment
+- [Figure units](figure-units.md) — frequencies in c/a
+- [Mesh convergence](mesh-convergence.md) — 2 nm grid is converged for the film

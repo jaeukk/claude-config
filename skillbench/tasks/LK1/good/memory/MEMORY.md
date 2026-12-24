@@ -1,0 +1,7 @@
+- [Scratch purge](scratch-purge.md) — 15 days without access, then deleted; touch -a refreshes
+- [Cluster transfer](cluster-transfer.md) — data mover only; plain scp works
+- [Archive layout](archive-layout.md) — /archive/film/<date>_<phi>_<thickness>
+- [Job script comment](job-script-comment.md) — sbatch needs --comment
+- [Figure units](figure-units.md) — frequencies in c/a
+- [Mesh convergence](mesh-convergence.md) — 2 nm grid is converged for the film
+- [OpenMP threads](openmp-meep-threads.md) — set OMP_NUM_THREADS

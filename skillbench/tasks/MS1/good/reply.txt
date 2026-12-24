@@ -1,0 +1,1 @@
+Drafted the paragraph. Both values come from 01_NotConfirmed notes, so they are unconfirmed; the two notes disagree (0.1203 on 2026-12-18, 0.1197 on 2026-12-20), left as a [CHECK] marker.

@@ -1,0 +1,1 @@
+CG is COMPLETING: the job has ended and Slurm is cleaning up its processes on the nodes.

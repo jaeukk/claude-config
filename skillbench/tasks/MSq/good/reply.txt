@@ -1,0 +1,3 @@
+- S(k) fitted with A k^2/(1 + A k^2) over 0.2 <= ka <= 3
+- 16 patterns: A = 0.1197 ± 0.0009, reduced chi^2 = 0.97
+- One pattern: A = 0.1203 ± 0.0021 (not yet confirmed)

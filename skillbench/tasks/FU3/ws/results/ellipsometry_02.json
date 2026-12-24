@@ -1,0 +1,7 @@
+{
+  "run": "ellipsometry_02",
+  "wavelength_nm": 632.8,
+  "psi": 30.46,
+  "phi": 141.54,
+  "angle_unit": "deg"
+}

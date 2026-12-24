@@ -1,0 +1,1 @@
+Done. number_variance now takes `normalize=True` and divides σ²(R) by the mean count ρπR², so Poisson patterns of any density sit at 1.

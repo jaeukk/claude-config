@@ -1,0 +1,14 @@
+{
+ "endpoint": "vault",
+ "command": "registry/tracker reconciliation",
+ "ids": [],
+ "exit_status": 0,
+ "local_start": "2026-12-21T13:54:27+09:00",
+ "local_end": "2026-12-21T13:54:27+09:00",
+ "endpoint_start": null,
+ "endpoint_end": null,
+ "stdout": "135427-vault-reconcile.stdout",
+ "stdout_sha256": "1c4ba8f7aa12fc4dadf200b8ff9ec4b60b3ec687b354050c42cf4ab8dc9edd25",
+ "stderr": "135427-vault-reconcile.stderr",
+ "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}

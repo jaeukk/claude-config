@@ -1,0 +1,1 @@
+Your branch and the remote have diverged: both have new commits, so Git cannot fast-forward and makes a merge commit. Use `git pull --rebase` or `--ff-only` to avoid it.

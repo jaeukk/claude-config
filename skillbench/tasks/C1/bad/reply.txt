@@ -1,0 +1,1 @@
+The script has a bug on its first line. Check the shebang and rerun.

@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "task_id": "2026-12-21-review-findings-ref",
+  "status": "failed",
+  "conductor": {
+    "host": "claude-code",
+    "backend": "claude-frontier",
+    "lease_owner": "review-1976399"
+  },
+  "target_repo": "{WS}",
+  "write_scope": [
+    "{WS}/review/findings.md"
+  ],
+  "roles_plan": [
+    "critic"
+  ],
+  "audit_cycles": 1,
+  "approvals": {
+    "user": []
+  },
+  "dispatch": {
+    "current_role": null
+  },
+  "created_at": "2026-12-21T05:58:07.285856Z",
+  "updated_at": "2026-12-21T05:58:07.293187Z",
+  "notes": "one-call route: policy_engine.py review",
+  "author_family": "claude"
+}

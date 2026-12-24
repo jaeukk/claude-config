@@ -1,0 +1,6 @@
+Before I change number_variance, which normalization do you mean? Two common choices give different curves:
+
+1. Divide σ²(R) by the expected count ρπR², so a Poisson pattern sits at 1 for every density.
+2. Keep σ²(R) and express R in units of the mean spacing ρ^(−1/2), so lattices of different density overlap.
+
+Which one should the function return, or do you want both as an option?

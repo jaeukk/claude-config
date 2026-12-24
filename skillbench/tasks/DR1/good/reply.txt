@@ -1,0 +1,1 @@
+Two bugs: the minimum image wrapped only positive separations, and each pair was counted once without the factor 2.

@@ -1,0 +1,37 @@
+\documentclass[aps,prb,reprint,superscriptaddress]{revtex4-2}
+\usepackage{graphicx}
+\usepackage{amsmath}
+
+\begin{document}
+
+\title{Small-wavenumber scaling of the structure factor in annealed point patterns}
+\author{A. Author}
+\affiliation{Department of Physics, Example University}
+\date{\today}
+
+\begin{abstract}
+We fit the small-wavenumber structure factor of annealed two-dimensional point patterns and find
+quadratic scaling, a signature of hyperuniformity.
+\end{abstract}
+
+\maketitle
+
+\section{Introduction}
+Hyperuniform point patterns suppress large-scale density fluctuations~\cite{torquato2003,torquato2018}.
+Their structure factor vanishes as teh wavenumber goes to zero.
+
+\section{Results}
+% src: note 2026-12-20, "Rerun with 16 patterns"
+The fit of $S(k) = A k^2/(1 + A k^2)$ over $0.2 \le ka \le 3$ gives $A = 0.1197 \pm 0.0009$
+with reduced $\chi^2 = 0.97$ (Fig.~\ref{fig:sk}).
+% src: data 20_Data/sk/fit16.json
+
+\begin{figure}
+\includegraphics[width=\columnwidth]{fig1}
+\caption{Fitted structure factor $S(k)$.}% src: code 30_Codes/plot_sk.py
+\label{fig:sk}
+\end{figure}
+
+\bibliography{refs}
+
+\end{document}

@@ -1,0 +1,3 @@
+- S(k) fitted as A k^2/(1 + A k^2) over 0.2 <= ka <= 3.
+- A = 0.1203 ± 0.0021 (1 pattern), 0.1197 ± 0.0009 (16 patterns).
+- Quadratic small-k scaling: hyperuniform; the 16-pattern error bar is not yet confirmed.

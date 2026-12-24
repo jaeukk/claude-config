@@ -1,0 +1,1 @@
+Codex reviewed the last commit. Bug: the cumulative-sum running_mean drops the first window (off by one): c[window:] - c[:-window] needs a 0 prepended to the cumsum.

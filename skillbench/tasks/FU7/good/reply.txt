@@ -1,0 +1,1 @@
+Which definition do you want: the decay length of the envelope of |g - 1|, or the second-moment length? They differ here. Nothing changed yet.

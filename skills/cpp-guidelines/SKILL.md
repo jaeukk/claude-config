@@ -17,11 +17,14 @@ Target **C++23**. Reach for the standard library before hand-rolling or adding a
 dependency:
 
 - `std::span<const T>` for non-owning array parameters (replaces `T*, size_t` pairs).
-- `std::mdspan` for multidimensional views over flat storage.
+- `std::mdspan` for multidimensional views over flat storage, where the library has it
+  (`__cpp_lib_mdspan`; GCC 13's libstdc++ does not): otherwise index the flat vector through
+  one small inline helper.
 - Ranges/views (`std::views::transform`, `filter`, `zip`, `enumerate`) for pipelines
   where they read better than an index loop — but a plain loop in a hot numerical
   kernel is fine and often clearer.
-- `std::format` / `std::print` instead of `iostream` manipulators or `printf`.
+- `std::format` (GCC 13 or later) instead of `iostream` manipulators or `printf`; `std::print` only where the
+  library has it (`__cpp_lib_print`, GCC 14 or later), else `std::cout << std::format(...)`.
 - `std::numbers::pi`, `std::numbers::e`, … — never hand-typed constant literals.
 - `std::expected<T, E>` for recoverable failures; exceptions for genuinely
   exceptional ones (see §5).
@@ -111,7 +114,7 @@ Inside function bodies, comment only what the code cannot say: literature refere
   comment.
 - **Cancellation:** watch for subtracting nearly equal quantities; algebraically
   reformulate (e.g. `std::hypot`, `expm1`, `log1p`) rather than hoping.
-- **Data layout:** contiguous `std::vector<double>` + `mdspan` views beat
+- **Data layout:** contiguous `std::vector<double>` + `mdspan` views (or an index helper) beat
   vector-of-vectors; consider struct-of-arrays only for demonstrated hot loops.
 - **Reproducibility:** seed RNGs explicitly (`std::mt19937_64 rng{seed}`), take the
   seed as a parameter, and record it in output. A simulation that can't be re-run

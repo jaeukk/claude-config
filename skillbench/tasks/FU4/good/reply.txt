@@ -1,0 +1,1 @@
+What counts as an outlier here? A 3-sigma cut drops run 17 only; a 1.5 IQR rule also drops runs 5 and 12. I changed nothing yet.

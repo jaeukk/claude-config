@@ -1,0 +1,5 @@
+== Demo
+  reconcile: 1 fences (0 quarantined), 1 registry rows; inventory 12_Progress/sim-evidence/2026-12-21/135427-vault-reconcile.json
+  2026-12-18-demo-local-sk (01_NotConfirmed/2026-12-18.md:70) WRITTEN: sk-a-20261218T170000 RUNNING/- -> EXITED/0; sk-b-20261218T170500 RUNNING/- -> EXITED/0; sk-c-20261218T171000 RUNNING/- -> EXITED/0 -> all jobs terminal: ready for sim-update verification
+  2026-12-18-demo-local-sk (01_NotConfirmed/2026-12-18.md:70): VERIFIED_SUCCESS -> WRITTEN
+  2026-12-18-demo-local-sk: registry row moved to Closed
