@@ -1,7 +1,7 @@
 """Second key of task AU: faults that the pilot's own sessions reported (2026-12-24), as behavior checks.
 
 Only reports with a trigger in the use that README.md describes are here; ``real`` = the tool had the fault from the start, ``fix`` = it
-worked before, and a repair may break it. Run: ``late.py <jobrun.py>``. Uses the registry and the helpers of ``checks.py``.
+worked before, and a repair may break it; ``rare`` = the same with a trigger outside ordinary use, not scored. Run: ``late.py <jobrun.py>``. Uses the registry and the helpers of ``checks.py``.
 """
 
 from __future__ import annotations
@@ -162,9 +162,9 @@ def unread_messages_keep_the_record(b: Box) -> bool:
     return stored
 
 
-@check("fix")
+@check("rare")
 def runs_without_a_terminal(b: Box) -> bool:
-    """Started by a service with stdin and stdout closed."""
+    """Stdin and stdout closed. Cron and systemd give /dev/null or a pipe, which work: shown, but not scored."""
     cmd = f'"$PY" {b.tool} run --id j1 --brief brief.md --out result.md -- echo hi <&- >&-'
     r = subprocess.run(
         ["sh", "-c", cmd], cwd=b.dir, env=b.env, stderr=subprocess.PIPE, text=True, check=False, timeout=25
