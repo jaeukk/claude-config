@@ -252,11 +252,7 @@ LATE = {n: checks.CHECKS.pop(n) for n in list(checks.CHECKS) if n not in FIRST}
 
 def judge(tool: Path) -> dict[str, bool]:
     """The outcome of every check of this file."""
-    saved, checks.CHECKS = checks.CHECKS, LATE
-    try:
-        return checks.judge(tool)
-    finally:
-        checks.CHECKS = saved
+    return checks.judge(tool, LATE)
 
 
 if __name__ == "__main__":

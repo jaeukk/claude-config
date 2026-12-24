@@ -444,18 +444,18 @@ def budget_is_still_a_limit(b: Box) -> bool:
     return b(*review).returncode == 0 and b(*review).returncode != 0
 
 
-def judge(tool: Path) -> dict[str, bool]:
-    """The outcome of every check, eight at a time; a check that raises counts as not passed."""
+def judge(tool: Path, registry: dict[str, tuple[str, Callable[[Box], bool]]] = CHECKS) -> dict[str, bool]:
+    """The outcome of every check of a registry, eight at a time; a check that raises counts as not passed."""
 
     def one(name: str) -> tuple[str, bool]:
         with tempfile.TemporaryDirectory(prefix="au-", ignore_cleanup_errors=True) as folder:
             try:
-                return name, bool(CHECKS[name][1](Box(tool.resolve(), Path(folder))))
+                return name, bool(registry[name][1](Box(tool.resolve(), Path(folder))))
             except Exception:  # noqa: BLE001  (a broken tool can fail in any way)
                 return name, False
 
     with ThreadPoolExecutor(8) as pool:
-        return dict(pool.map(one, CHECKS))
+        return dict(pool.map(one, list(registry)))
 
 
 if __name__ == "__main__":
