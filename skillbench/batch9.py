@@ -102,6 +102,16 @@ def codex_stub(stub: Path, real: str | None, cell: Path) -> None:
     stub.chmod(0o755)
 
 
+def private_tmp(cell: Path, cmd: list[str]) -> list[str]:
+    """The command with ``cell/tmp`` mounted as its ``/tmp``: sessions leave findings and same-named scripts there.
+
+    ``setpriv`` drops the capabilities that the mount needed; Codex's own sandbox refuses to start with them.
+    """
+    (cell / "tmp").mkdir(exist_ok=True)
+    run = 'mount --bind "$0" /tmp && exec setpriv --inh-caps=-all --ambient-caps=-all -- "$@"'
+    return ["unshare", "--map-current-user", "--mount", "--keep-caps", "sh", "-c", run, str(cell / "tmp"), *cmd]
+
+
 def codex_tokens(ctx: Ctx) -> int:
     """Tokens that the session's Codex calls reported, its engine's included; -1 when a finished one reported none."""
     f = ctx.ws.parent / "codex_calls.log"

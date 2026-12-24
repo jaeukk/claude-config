@@ -1466,6 +1466,8 @@ def local_session(cell: Path, cmd: list[str], env: dict, task: dict, status: dic
         meta = json.loads((cell / "meta.json").read_text())
         asked = task_prompt(meta["task"], meta["arm"])
         turns = [asked if t == task["prompt"] else t for t in turns]
+    if task["suite"] == "AU":
+        cmd = batch9.private_tmp(cell, cmd)
     with open(cell / "out.jsonl", "w") as out, open(cell / "err.txt", "w") as err:
         proc = subprocess.Popen(
             cmd,
