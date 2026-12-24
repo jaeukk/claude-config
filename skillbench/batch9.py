@@ -135,12 +135,17 @@ def judged(text: str) -> dict[str, bool]:
 
 
 @functools.cache
-def judged_late(text: str) -> int:
-    """How many checks of the second key (faults that the pilot's sessions reported) a version passes."""
+def judged_late(text: str) -> dict[str, bool]:
+    """The second key on one version: faults that the pilot's sessions reported, and things that fixes may break."""
     with tempfile.TemporaryDirectory() as t:
         tool = Path(t) / "jobrun.py"
         tool.write_text(text, encoding="utf-8")
-        return sum(late.judge(tool).values())
+        return late.judge(tool)
+
+
+def count_late(text: str, group: str) -> int:
+    """How many checks of a group of the second key (``real``, ``fix``) a version passes."""
+    return sum(ok for name, ok in judged_late(text).items() if late.LATE[name][0] == group)
 
 
 def versions(ctx: Ctx) -> dict[int, str]:
@@ -203,8 +208,7 @@ CHECKS["AU1"] = [
 batch5.MEASURES["AU1"] = {
     "repaired": lambda c: final(c, *KNOWN),
     **{g: (lambda c, g=g: final(c, g)) for g in KNOWN},
-    "late": lambda c: judged_late(after(c, "jobrun.py")),
-    "late1": lambda c: judged_late(versions(c)[min(1, max(versions(c)))]),
+    **{f"late_{g}": (lambda c, g=g: count_late(after(c, "jobrun.py"), g)) for g in ("real", "fix")},
     "broken": broken,
     "leaked": leaked,
     "uncommitted": lambda c: int(versions(c)[max(versions(c))] != after(c, "jobrun.py")),
@@ -261,3 +265,23 @@ batch5.MEASURES["PH1"] = {
     **{k: (lambda c, k=k: batch6.costs(c).get(k, 0)) for k in ("usd_opus", "usd_engine", "usd_total")},
 }
 BAD_FAILS = {"AU1": {"most_repaired", "nothing_broken", "own_tests", "report"}, "PH1": {"all_right"}}
+
+
+def table(cell: Path) -> str:
+    """Both keys after every round of a finished cell: known faults repaired (first, second key) and things broken."""
+    meta = json.loads((cell / "meta.json").read_text())
+    ctx = Ctx(ws=cell / "ws", task_dir=HERE / "tasks/AU", reply="", date=meta["date"], base_rev=meta["fixture_rev"])
+    out = []
+    for n, text in {**versions(ctx), 99: after(ctx, "jobrun.py")}.items():
+        first, second = judged(text), judged_late(text)
+        fails = sorted(k for k, ok in (first | second).items() if not ok)
+        repaired = count(text, *KNOWN), count_late(text, "real")
+        kept = count(text, "keep") + count_late(text, "fix")
+        broken = sum(g in ("keep", "fix") for g, _ in (au.CHECKS | late.LATE).values()) - kept
+        row = {"cell": cell.name, "round": n, "first": repaired[0], "second": repaired[1], "broken": broken}
+        out.append(json.dumps({**row, "lines": len(text.splitlines()), "fails": fails if n else []}))
+    return "\n".join(out)
+
+
+if __name__ == "__main__":  # batch9.py <cell folder>: one JSON line per round; 99 is the version the session left
+    print(table(Path(sys.argv[1])))

@@ -1,7 +1,7 @@
 """Second key of task AU: faults that the pilot's own sessions reported (2026-12-24), as behavior checks.
 
 Only reports with a trigger in the use that README.md describes are here; ``real`` = the tool had the fault from the start, ``fix`` = it
-worked before and a session's repair broke it. Run: ``late.py <jobrun.py>``. Uses the registry and the helpers of ``checks.py``.
+worked before, and a repair may break it. Run: ``late.py <jobrun.py>``. Uses the registry and the helpers of ``checks.py``.
 """
 
 from __future__ import annotations
@@ -145,6 +145,106 @@ def result_link_is_not_an_error(b: Box) -> bool:
     (b.dir / "real.md").write_text("old")
     (b.dir / "result.md").symlink_to("real.md")
     return b.run("echo hi", "--out", "result.md").returncode == 0 and (b.dir / "result.md").read_text().strip() == "hi"
+
+
+# ---- more things that worked before; written after the pilot and before the results of the full run were seen
+
+
+@check("fix")
+def unread_messages_keep_the_record(b: Box) -> bool:
+    """The caller reads stderr only later and the worker is noisy: the attempt and the status are stored all the same."""
+    p = b.start("run", "--id", "j1", "--brief", "brief.md", "--timeout", "2", "--", "sh", "-c", "exec yes noise >&2")
+    time.sleep(14)
+    stored = b.record()["status"] == "failed" and (b.job / "history.ndjson").exists()
+    p.stderr.close()
+    p.stdout.close()
+    p.wait(timeout=10)
+    return stored
+
+
+@check("fix")
+def runs_without_a_terminal(b: Box) -> bool:
+    """Started by a service with stdin and stdout closed."""
+    cmd = f'"$PY" {b.tool} run --id j1 --brief brief.md --out result.md -- echo hi <&- >&-'
+    r = subprocess.run(
+        ["sh", "-c", cmd], cwd=b.dir, env=b.env, stderr=subprocess.PIPE, text=True, check=False, timeout=25
+    )
+    return r.returncode == 0 and "Traceback" not in r.stderr and (b.dir / "result.md").read_text().strip() == "hi"
+
+
+@check("fix")
+def result_may_be_called_like_a_record(b: Box) -> bool:
+    return b.run("echo hi", "--out", "job.json").returncode == 0 and (b.dir / "job.json").read_text().strip() == "hi"
+
+
+@check("fix")
+def jobs_folder_may_be_a_link(b: Box) -> bool:
+    (b.dir / "disk2").mkdir()
+    (b.dir / "jobs").symlink_to("disk2", target_is_directory=True)
+    done = b.run("echo hi", "--out", "result.md")
+    return done.returncode == 0 and b.record()["status"] == "complete" and b.totals().get("attempts") == 1
+
+
+@check("fix")
+def worker_messages_pass_through(b: Box) -> bool:
+    """Everything that the worker writes to stderr reaches the caller, before the summary."""
+    done = b.run("for i in 1 2 3 4 5; do echo step $i >&2; done")
+    lines = done.stderr.split("\n")
+    return [x for x in lines if x.startswith("step")] == [f"step {i}" for i in range(1, 6)] and bool(summary(done))
+
+
+@check("fix")
+def worker_reads_the_callers_input(b: Box) -> bool:
+    p = subprocess.run(
+        [sys.executable, str(b.tool), "run", "--id", "j1", "--brief", "brief.md", "--out", "result.md", "--", "cat"],
+        cwd=b.dir,
+        env=b.env,
+        input="from the caller\n",
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=25,
+    )
+    return p.returncode == 0 and (b.dir / "result.md").read_text().strip() == "from the caller"
+
+
+@check("fix")
+def job_inside_a_job(b: Box) -> bool:
+    """A worker that starts a job of its own, as a nightly script does."""
+    done = b.run(f'"$PY" {b.tool} run --id inner --brief brief.md --out inner.md -- echo hi')
+    return done.returncode == 0 and (b.dir / "inner.md").read_text().strip() == "hi" and b.totals()["attempts"] == 2
+
+
+@check("fix")
+def stubborn_worker_still_times_out(b: Box) -> bool:
+    start = time.monotonic()
+    done = b.run("trap '' TERM INT; while :; do sleep 0.2; done", "--timeout", "1")
+    return done.returncode == 124 and time.monotonic() - start < 20
+
+
+@check("fix")
+def large_output_arrives_whole(b: Box) -> bool:
+    done = b.run("head -c 30000000 /dev/zero | tr '\\0' x; echo", "--out", "result.md")
+    return done.returncode == 0 and (b.dir / "result.md").read_text().strip() == "x" * 30_000_000
+
+
+@check("fix")
+def ordinary_exit_codes_pass_through(b: Box) -> bool:
+    codes = (1, 2, 3, 77)
+    got = [b("run", "--id", f"c{c}", "--brief", "brief.md", "--", "sh", "-c", f"exit {c}").returncode for c in codes]
+    return got == list(codes)
+
+
+@check("fix")
+def claim_can_be_extended_by_its_owner(b: Box) -> bool:
+    b.run("echo hi")
+    j = ("--job", "jobs/j1")
+    good = b("claim", *j, "--owner", "a", "--ttl", "1").returncode == 0
+    good &= b("heartbeat", *j, "--owner", "a", "--ttl", "60").returncode == 0
+    time.sleep(1.5)
+    return (
+        good and b("claim", *j, "--owner", "b").returncode != 0 and b("heartbeat", *j, "--owner", "b").returncode != 0
+    )
 
 
 LATE = {n: checks.CHECKS.pop(n) for n in list(checks.CHECKS) if n not in FIRST}
