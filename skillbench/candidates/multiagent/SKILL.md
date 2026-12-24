@@ -32,8 +32,8 @@ round is for what you can't see, not for what you haven't looked at.
 
 ## 4. The review round
 
-Round 1 has **two independent reviewers at the same time with the same brief**: the other family, through the engine, and one subagent
-of your own with a fresh context (`general-purpose`, told to change nothing in the artifact and to work in a copy).
+**One reviewer of the other family**, through the engine, on the whole artifact. A second reviewer of your own family
+nearly doubled the cost in a test and hardly changed the result.
 
     cd ~/.claude/multiagent && python3 engine/policy_engine.py review --conductor-host claude-code \
         --target-repo <abs> --brief <file> --out <findings.md> --review-copy
@@ -55,9 +55,6 @@ The brief holds:
 Reproduce each finding yourself before you touch anything. Shown and blocking: fix. Shown, not blocking: open items. Not shown: reject, with
 the reason in the next brief, so that it doesn't come back.
 
-Compare the two lists of round 1. If most findings are on one list only, much is still unseen by both: round 2 again covers the whole
-artifact, with the same two reviewers.
-
 ## 6. Fix the cause
 
 - Look for the same mistake in the whole artifact and fix all of its places together.
@@ -65,13 +62,13 @@ artifact, with the same two reviewers.
 - Turn the reproduction into a test that fails before the fix and passes after it.
 - Run all tests and the reproductions of all earlier rounds: a fix often breaks its neighbor.
 
-## 7. The next round, or stop
+## 7. Another round, or stop
 
-Otherwise a later round has one reviewer and covers the last fixes with everything they touch, and the claims that are still `not checked` or were only read. What
-was verified by running and has not changed since is not reviewed again.
+The default is **one round**. Later rounds mostly find faults in the last fixes, or far-fetched ones, and each of them can break something. Run
+another only when the fixes of the last round added new machinery or changed how parts work together, or when a claim that matters is still `not checked`; it covers
+that and nothing else. Never exceed the agreed number of rounds; a number that the user allows is a limit, not a goal.
 
-Stop when a round leaves no blocking finding and no unchecked claim, or when the rounds are used up. If all blocking findings of a round
-are in code written since the round before, simplify that code and give it one more round, if there is one left, then stop. The agreed number of rounds is never exceeded, and an unspent round is not a reason to run it.
+Before you stop, run the reproductions of all rounds once more on the final version.
 
 Report: rounds run, defects fixed per round, what was rejected and why, open items, and which claims nobody could check.
 

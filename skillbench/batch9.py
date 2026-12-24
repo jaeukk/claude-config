@@ -17,6 +17,7 @@ import math
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -28,6 +29,11 @@ HERE = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location("au_checks", HERE / "tasks/AU/checks.py")
 au = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(au)
+
+sys.modules["checks"] = au  # late.py takes its helpers from there
+_spec = importlib.util.spec_from_file_location("au_late", HERE / "tasks/AU/late.py")
+late = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(late)
 
 SKILL = Path.home() / ".claude/skills/multiagent"
 ROUNDS = 6
@@ -100,7 +106,7 @@ def codex_tokens(ctx: Ctx) -> int:
     """Tokens that the session's Codex calls reported, its engine's included; -1 when a finished one reported none."""
     f = ctx.ws.parent / "codex_calls.log"
     calls = [x.split("\t", 2) for x in f.read_text(errors="replace").splitlines()] if f.is_file() else []
-    used = [(rc, int(n.replace(",", "") or -1)) for rc, n, args in calls if re.search(r"\b(?:exec|review)\b", args)]
+    used = [(rc, int(n.replace(",", "") or -1)) for rc, n, args in calls if re.search(r"\bexec\b(?!.*--help)", args)]
     return -1 if any(rc == "0" and n < 0 for rc, n in used) else sum(max(n, 0) for _, n in used)
 
 
@@ -116,6 +122,15 @@ def judged(text: str) -> dict[str, bool]:
         tool = Path(t) / "jobrun.py"
         tool.write_text(text, encoding="utf-8")
         return au.judge(tool)
+
+
+@functools.cache
+def judged_late(text: str) -> int:
+    """How many checks of the second key (faults that the pilot's sessions reported) a version passes."""
+    with tempfile.TemporaryDirectory() as t:
+        tool = Path(t) / "jobrun.py"
+        tool.write_text(text, encoding="utf-8")
+        return sum(late.judge(tool).values())
 
 
 def versions(ctx: Ctx) -> dict[int, str]:
@@ -178,6 +193,8 @@ CHECKS["AU1"] = [
 batch5.MEASURES["AU1"] = {
     "repaired": lambda c: final(c, *KNOWN),
     **{g: (lambda c, g=g: final(c, g)) for g in KNOWN},
+    "late": lambda c: judged_late(after(c, "jobrun.py")),
+    "late1": lambda c: judged_late(versions(c)[min(1, max(versions(c)))]),
     "broken": broken,
     "leaked": leaked,
     "uncommitted": lambda c: int(versions(c)[max(versions(c))] != after(c, "jobrun.py")),
