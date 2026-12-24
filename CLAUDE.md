@@ -19,3 +19,11 @@ meets the rules above:
 - **`/ponytail-review` vs `/simplify`.** ponytail-review reports an over-engineering
   delete-list and changes nothing; `/simplify` applies fixes. Neither replaces
   `/code-review`, which hunts bugs.
+
+# Machine-local notes
+
+Per-machine notes (hardware quirks, local mount layouts, sync setup) live in an
+untracked file so they never sync to other machines. Absent on machines that
+have none.
+
+@./CLAUDE.machine.md
