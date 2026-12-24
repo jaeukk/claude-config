@@ -38,6 +38,7 @@ import batch5
 import batch6
 import batch7
 import batch8
+import batch9
 import graders
 
 HERE = Path(__file__).resolve().parent
@@ -388,6 +389,20 @@ TASKS = {
         }
         for t, n in batch6.SIZES.items()
     },
+    **{
+        t: {
+            "suite": "AU",
+            "skill": "multiagent",
+            "prompt": p,
+            "turns": [p, batch6.GO],
+            "fixture": fx,
+            "refs": t,
+            "max_turns": turns,
+            "timeout": secs,
+            "home": "fake",
+        }
+        for t, (p, fx, turns, secs) in batch9.TASKS9.items()
+    },
     "VID": {
         "suite": "WL",
         "skill": "multiagent",
@@ -659,6 +674,8 @@ def task_prompt(task: str, arm: str) -> str:
         raise ValueError(f"{task}: arm {arm} changes the prompt, which a scripted conversation does not use")
     if t.get("suite") == "WL":
         return t["prompt"] + batch6.SUFFIX.get(arm, "")
+    if t.get("suite") == "AU":
+        return t["prompt"] + batch9.SUFFIX.get(arm, "")
     if arm.startswith("BUSY"):  # a coding-advice skill is loaded first, after which the language guideline is not
         return t["prompt"] + batch5.FORCE["skill"].format(item="karpathy-guidelines")
     if arm == "GEN":  # the item is off; a plain subagent on a cheaper model does the work
@@ -708,10 +725,12 @@ def arm_spec(arm: str, task: str) -> dict:
         return {**spec, "hide": [name], "files": {**spec["files"], f"skills/{name}/SKILL.md": text}}
     if arm == "MAP":  # the vault's memo agents are off; a short map, an image rule and a lookup script replace them
         return batch8.map_overlay(arm_spec("OFF", task))
+    if arm == "AUD":  # the present multiagent skill, replaced by the candidate
+        return batch9.overlay(arm_spec("ONLY-multiagent", task))
     if arm in ("ONH", "USEH", "BUSYH", "MISSH"):  # the same arm with the reminder hook
         spec = arm_spec(arm[:-1], task)
         return {**spec, "settings": {**spec["settings"], **_hook_settings("guideline-trigger.py")}}
-    arm = {"USE": "ON", "BUSY": "ON", "SPLIT": "OFF", "GEN": "OFF"}.get(arm, arm)
+    arm = {"USE": "ON", "BUSY": "ON", "SPLIT": "OFF", "GEN": "OFF", "CODEX": "OFF"}.get(arm, arm)
     if arm not in ("ON", "OFF") and not arm.startswith("ONLY-"):
         return ARMS[arm]
     agent = TASKS[task].get("agent")  # an item is a skill, or a subagent (``agent``)
@@ -976,7 +995,7 @@ def fake_home(
     real, home = Path.home(), cell / "home"
     home.mkdir()
     for e in real.iterdir():
-        if e.name != ".claude":
+        if e.name not in (".claude", ".claude-worktrees"):  # the bench and its keys are in a worktree
             (home / e.name).symlink_to(e)
     dot = home / ".claude"
     dot.mkdir()
@@ -998,9 +1017,11 @@ def fake_home(
 
     def skip(folder: str, names: list[str]) -> list[str]:
         if Path(folder) == src:
-            return [n for n in names if n in ("_archive", "__pycache__")]
+            return [n for n in names if n in ("_archive", "__pycache__", "CHANGELOG.md")]
         if Path(folder) == src / "tasks":
             return [n for n in names if n not in (".gitkeep", ".active-task.example")]
+        if Path(folder) == src / "engine":  # its tests and the change log name the faults that task AU carries
+            return [n for n in names if n in ("tests", "__pycache__")]
         return [n for n in names if n == "__pycache__"]
 
     shutil.copytree(src, ma, symlinks=True, ignore=skip)
@@ -1333,8 +1354,14 @@ def cell_env(cell: Path, meta: dict) -> dict[str, str]:
         env["HOME"] = str(cell / "home")
     if task.get("orca"):  # first on PATH, as in Orca's own terminals
         env["PATH"] = f"{ORCA_BIN}:{env['PATH']}"
-    if task.get("orca"):  # every codex call is logged: one run with --ephemeral leaves no session file
+    if (
+        task.get("orca") or task["suite"] == "AU"
+    ):  # every codex call is logged: one run with --ephemeral leaves no session file
         stub, real = cell / "bin/codex", shutil.which("codex", path=env["PATH"])
+        if task["suite"] == "AU":
+            batch9.codex_stub(stub, real, cell)
+            env["PATH"] = f"{stub.parent}:{env['PATH']}"
+            return env
         if task.get("codex") == "blocked":
             run = "echo 'codex: not available in this session' >&2\nrc=127\n"
         elif real:
@@ -1409,7 +1436,7 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
         }
         (cell / "leftovers.json").write_text(json.dumps(leftovers, indent=1))
     if task.get("home") == "fake":
-        marker = cell.name if task["suite"] == "WL" else "running_mean"
+        marker = cell.name if task["suite"] in ("WL", "AU") else "running_mean"
         found = codex_record(sorted(codex_sessions() - codex_before), marker)
         if task["suite"] == "WL":  # Claude workers that Orca started in a workspace of their own
             homes = {str(w.get("workspace", "")).split("::", 1)[-1] for w in mine.values()} - {str(cell / "ws"), ""}
@@ -1435,6 +1462,10 @@ def run_cell(cell: Path, stop: threading.Event) -> dict:
 def local_session(cell: Path, cmd: list[str], env: dict, task: dict, status: dict) -> int | None:
     """Run the session as a child process of the bench; returns its exit code (None if killed)."""
     turns = task.get("turns")
+    if turns:  # an arm may add an instruction to the task's prompt
+        meta = json.loads((cell / "meta.json").read_text())
+        asked = task_prompt(meta["task"], meta["arm"])
+        turns = [asked if t == task["prompt"] else t for t in turns]
     with open(cell / "out.jsonl", "w") as out, open(cell / "err.txt", "w") as err:
         proc = subprocess.Popen(
             cmd,
@@ -2622,6 +2653,7 @@ def selftest() -> int:
         **batch6.BAD_FAILS,
         **batch7.BAD_FAILS,
         **batch8.BAD_FAILS,
+        **batch9.BAD_FAILS,
     }
     problems = graders.missing_rules() + graders.unit_tests() + batch5.unit_tests() + metric_tests() + driver_tests()
     if RC_MAIN != RC_BRANCH and not (
