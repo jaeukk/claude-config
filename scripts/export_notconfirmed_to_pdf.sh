@@ -2,7 +2,7 @@
 #
 # export_notconfirmed_to_pdf.sh
 # -----------------------------------------------------------------------------
-# Weekly scheduled task owned (documented) by the obsidian-vault-manager agent.
+# Weekly task. Its crontab line has been switched off since 2026-08-24 (owner: output quality not acceptable).
 #
 # For every ACTIVE project under 20_Notes/10_Projects/10_Active that has a
 #   10_ResearchNotes/01_NotConfirmed/ folder, this script:

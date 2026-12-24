@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Resolve which project's research note a session should write, from any cwd.
 
-Usage: find_root.py [--cwd DIR] [--project NAME] [--note] [--vault] [--selftest]
+Usage: find_root.py [--cwd DIR] [--project NAME] [--note] [--vault] [--list] [--selftest]
 Prints the project's vault notes root <root> (or, with --note, today's note path;
-with --vault, the vault base) and exits 0. Exit 1: no match; candidate projects are listed on stderr. Exit 2:
+with --vault, the vault base; with --list, a table of all projects) and exits 0. Exit 1: no match; candidate projects are listed on stderr. Exit 2:
 today's note is already in 02_Confirmed (frozen).
 
 Order: --project name > cwd inside the vault > a code-side CLAUDE.md/AGENTS.md/
@@ -39,7 +39,8 @@ def vault(home: Path) -> Path | None:
 
 
 def projects(v: Path) -> list[Path]:
-    return sorted(p for b in BUCKETS for p in (v / "10_Projects" / b).glob("*/") if p.is_dir())
+    return sorted(p for b in BUCKETS for p in (v / "10_Projects" / b).glob("*/")
+                  if p.is_dir() and p.name[0] not in "._" and p.name != "worktrees")
 
 
 def resolve(cwd: Path, home: Path, project: str | None = None) -> Path | list[Path]:
@@ -59,7 +60,8 @@ def resolve(cwd: Path, home: Path, project: str | None = None) -> Path | list[Pa
     try:  # inside the vault: the 10_Projects/<bucket>/<Project> prefix
         rel = cwd.relative_to(v)
         if len(rel.parts) >= 3 and rel.parts[0] == "10_Projects" and rel.parts[1] in BUCKETS:
-            return v / Path(*rel.parts[:3])
+            here = v / Path(*rel.parts[:3])
+            return here if here in projs else projs  # not _assets/, worktrees/
     except ValueError:
         pass
     for d in (cwd, *cwd.parents):  # code side: an instruction file naming the notes root
@@ -91,6 +93,26 @@ def note_path(root: Path, today: str) -> tuple[Path, bool]:
     if confirmed.exists():
         return confirmed, True
     return root / "10_ResearchNotes" / "01_NotConfirmed" / f"{today}.md", False
+
+
+def roster(v: Path) -> str:
+    """Markdown table of every project, read from the folders: bucket, code folder, plan, newest note, newest change.
+
+    Only Markdown files count as a change: a file status is slow on a Windows drive, and images follow their notes.
+    """
+    rows = ["| Project | Bucket | Code folder (in ~) | ResearchPlan | Last daily note | Last .md change |", "|---|---|---|---|---|---|"]
+    for p in projects(v):
+        rd = p / "README.md"
+        code = CODE_KEY.search(rd.read_text(errors="ignore")) if rd.exists() else None
+        md = [Path(d, f) for d, _, files in os.walk(p) for f in files if f.endswith(".md")]
+        daily = p / "10_ResearchNotes"  # not the copies under 90_Archive/
+        notes = sorted(f.stem for f in md if daily in f.parents and re.fullmatch(r"\d{4}-\d\d-\d\d", f.stem))
+        newest = max((f.stat().st_mtime for f in md), default=None)
+        rows.append(f"| {p.name} | {p.parent.name} | {code.group(1).strip() if code else '-'} | "
+                    f"{'yes' if (p / 'ResearchPlan.md').exists() else 'no'} | {notes[-1] if notes else '-'} | "
+                    f"{dt.date.fromtimestamp(newest) if newest else '-'} |")
+    single = [f"{p.parent.name}/{p.name}" for b in BUCKETS for p in sorted((v / "10_Projects" / b).glob("*.md")) if "README" not in p.name]
+    return "\n".join(rows + ["", "Single notes, no project folder: " + (", ".join(single) or "none")])
 
 
 def selftest() -> None:
@@ -127,6 +149,15 @@ def selftest() -> None:
             assert "several vaults" in str(e)
         g.glob = real; os.environ["OBSIDIAN_VAULT"] = str(v)
         (proj / "10_ResearchNotes" / "02_Confirmed" / "2026-10-22.md").write_text("")
+        (proj / "ResearchPlan.md").write_text("")
+        old = proj / "90_Archive/10_ResearchNotes"
+        old.mkdir(parents=True)
+        (old / "2026-10-30.md").write_text("")  # an archived copy is not the last note
+        (proj.parent / "_assets").mkdir(); (proj.parent / "Idea.md").write_text("")
+        assert isinstance(resolve(proj.parent / "_assets", home, None), list) and resolve(proj, home) == proj
+        assert "_assets" not in roster(v) and roster(v).endswith("10_Active/Idea.md")
+        row = next(x for x in roster(v).splitlines() if x.startswith("| Multi |"))
+        assert row.startswith("| Multi | 10_Active | 10_Projects/10_Active/multi | yes | 2026-10-22 | 20"), row
         assert note_path(proj, "2026-10-22")[1] is True and note_path(proj, "2026-10-23")[1] is False
     print("selftest ok")
 
@@ -135,13 +166,17 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--cwd", default=os.getcwd()); ap.add_argument("--project")
     ap.add_argument("--note", action="store_true"); ap.add_argument("--selftest", action="store_true")
-    ap.add_argument("--vault", action="store_true")
+    ap.add_argument("--vault", action="store_true"); ap.add_argument("--list", action="store_true")
     a = ap.parse_args()
     if a.selftest:
         selftest(); sys.exit(0)
     if a.vault:
         v = vault(Path.home())
         print(v if v else "no vault found", file=sys.stdout if v else sys.stderr)
+        sys.exit(0 if v else 1)
+    if a.list:
+        v = vault(Path.home())
+        print(roster(v) if v else "no vault found", file=sys.stdout if v else sys.stderr)
         sys.exit(0 if v else 1)
     r = resolve(Path(a.cwd), Path.home(), a.project)
     if isinstance(r, list):
