@@ -4,11 +4,9 @@
 
 | Roo concept | Claude Code equivalent | How to trigger |
 |---|---|---|
-| `andrej-karpathy-skills` (Roo skill) | Skill `carefulcoding` (identical content) | Auto when writing/editing code · or `/carefulcoding` |
 | `caveman-skill` (Roo skill) | Skill `caveman-skill` | Auto when terse output wanted · or `/caveman-skill` |
 | `organizer` custom mode | Skill `organizer` | Auto for file-organizing tasks · or `/organizer` |
 | `master-rules` (Zotero/Obsidian) | Skill `zotero-obsidian-sync` | Auto for Zotero/Obsidian work · or `/zotero-obsidian-sync` |
-| `searcher` (💽 Find) custom mode | Subagent `searcher` | "use the searcher subagent" (delegated, read-only) |
 | `note` (✍️ Obsidian Note Specialist) custom mode | Subagent `note` | "use the note subagent" (delegated) |
 | `code` mode rules (physics standards) | Always-on in `~/.claude/CLAUDE.md` | Loaded every session |
 | `rules/00-persona.md` (identity, language) | `~/.claude/CLAUDE.md` | Loaded every session |

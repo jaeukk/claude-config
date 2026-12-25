@@ -1,6 +1,6 @@
 ---
 name: runner
-description: Cheap chore runner (Haiku 5.5) for small unambiguous errands — run a shell command, read a log or file, grep/glob for files or symbols, collect listings or metadata. Read-only tools; cannot edit files. Use for mechanical lookups and command execution, never for anything requiring judgment or code changes.
+description: Cheap reader (Haiku 5.5, read-only). In a session on Fable, use it instead of reading a long log or output file whole (tested on 135 kB) when you need only a small answer from it - which entries, which runs, what value; the text stays out of your context, and the test cost about half of a full read. If one `grep` answers the question, do that yourself. Say what counts and what does not, and ask for line numbers. Not for short commands, small files or listings, not in sessions on Opus (no benefit measured) or a cheaper model, and never for judgment or code changes.
 tools: Bash, Read, Grep, Glob
 model: haiku
 effort: low

@@ -8,8 +8,8 @@ license: MIT
 
 Distilled from PEP 8, the [numpydoc standard](https://numpydoc.readthedocs.io/en/latest/format.html),
 and scientific-Python community practice (including probabl's python-code-style
-skill), adapted for numerical-physics work. Complements `karpathy-guidelines`
-(behavioral rules) and mirrors `cpp-guidelines` — the two halves of the same
+skill), adapted for numerical-physics work. Mirrors `cpp-guidelines`
+— the two halves of the same
 dual-language codebase convention. When editing an existing file, its local style wins.
 
 ## 1. Language level

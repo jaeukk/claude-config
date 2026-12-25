@@ -25,12 +25,6 @@ Everything else under `~/.claude` (credentials, `sessions/`, `projects/`, caches
 
 ## Skills
 
-- **`karpathy-guidelines`** — think-before-coding guidelines (simplicity, surgical changes,
-  goal-driven), from [multica-ai/andrej-karpathy-skills](https://github.com/multica-ai/andrej-karpathy-skills)
-  (replaces the earlier `carefulcoding` copy of the same content). Typed only on Claude Code
-  (`disable-model-invocation`): it is the multiagent conductor's authoritative copy of these
-  principles. Sessions loaded it twice in the 2026-12 audit; ponytail and the ambiguity rule in
-  `CLAUDE.md` cover most of what it adds.
 - **`caveman-skill`** — extreme brevity / code-first output.
 - **`organizer`** — read and reorganize files in the filesystem.
 - **`zotero-obsidian-sync`** — Zotero ↔ Obsidian conventions with per-machine vault-path resolution.
@@ -49,7 +43,6 @@ skill into another venue's directory: a copy drifts.
 | Skill | Claude Code | Codex | agy |
 |---|---|---|---|
 | `multiagent` | yes | yes | no (agy is not a conductor host) |
-| `karpathy-guidelines` | yes | no | yes |
 | every other skill here | yes | yes | yes |
 | Orca's `computer-use`, `orca-cli`, `orchestration` (installed in `~/.agents/skills`; this repo tracks only the links) | yes, linked | yes, read there directly | yes |
 
@@ -81,7 +74,6 @@ receives a disposable copy of the selected files in its contract read scope.
 
 ## Subagents
 
-- **`searcher`** — read-only research: search Zotero, read Obsidian notes, retrieve metadata.
 - **`note`** — Obsidian note specialist (Zettelkasten, LaTeX, template-driven).
 - **`paper-reviewer`** — summarizes a single paper from the local Zotero library into a structured
   Markdown review (algorithm / methods / results).

@@ -7,8 +7,7 @@ license: MIT
 # C++ Guidelines (C++23, computational physics)
 
 Distilled from the [C++ Core Guidelines](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines)
-and adapted for numerical-physics code. Complements `karpathy-guidelines` (behavioral
-rules: simplicity, surgical changes) — this skill covers what the C++ itself should
+and adapted for numerical-physics code. This skill covers what the C++ itself should
 look like. When editing an existing file, its local style wins over anything here.
 
 ## 1. Language level

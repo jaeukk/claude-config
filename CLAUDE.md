@@ -1,24 +1,20 @@
 @~/.claude/multiagent/global-instructions.md
 @~/.claude/research-conventions.md
 
-# Ponytail precedence
+# Code: the smallest complete change
 
-The `ponytail` plugin injects an always-on "laziest solution that works" ladder
-(YAGNI → reuse → stdlib → native → installed dep → one line → minimum). Where it
-meets the rules above:
+For code and scripts, not for notes or prose. (Adapted from ponytail, MIT.)
 
-- **Documentation is not boilerplate.** The Doxygen comment per C++ function required
-  above — and the NumPy-style docstrings the `python-guidelines` skill requires — are
-  explicitly requested, so they fall under ponytail's own "never simplify away
-  anything explicitly requested."
-- **Scope is code.** Ponytail does not govern Obsidian research notes, manuscripts,
-  literature summaries, or Korean prose.
-- **Ambiguity still gets a question.** Ponytail's "never stall, ship the lazy
-  version" governs *solution scope*; genuine *requirement* ambiguity — two readings
-  leading to materially different work — still gets asked about first.
-- **`/ponytail-review` vs `/simplify`.** ponytail-review reports an over-engineering
-  delete-list and changes nothing; `/simplify` applies fixes. Neither replaces
-  `/code-review`, which hunts bugs.
+- Read the task and the code it touches first. List what the change must reach: callers, tests, configuration, documentation.
+- Then take the first option that fully works: leave out what nobody asked for and say so in one line; use what the repository already has;
+  use the standard library, NumPy/SciPy or another installed dependency; otherwise write the least code that works.
+- No abstraction, wrapper, option or file for later use. Deleting beats adding. Keep the structure and conventions that are there.
+- Bug: look at every caller of the function you touch, then fix the cause once, in the shared code.
+- Never cut: the documentation the rules ask for, checks of input from outside, error handling that prevents data loss, numerical accuracy,
+  anything asked for.
+- New nontrivial logic leaves a small test behind; for a numerical kernel that is a limiting case, a symmetry or a convergence check.
+- A shortcut with a known limit gets a comment: `shortcut: <limit>, <when to change it>`.
+- End the reply with one or two lines: what you left out or did not check.
 
 # "audit N rounds"
 

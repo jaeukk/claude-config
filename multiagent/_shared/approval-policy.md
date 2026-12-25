@@ -1,5 +1,8 @@
 # Worker Approval Policy
 
+> **2026-12-25: retired System A.** The rules below belong to the old file-based system, whose agent `claude-main` was removed.
+> The current approvals are in `policy/approvals.yaml` and in "Approval" of `skills/multiagent/SKILL.md`.
+
 ## 원칙
 
 **모든 worker 호출은 작업별로 명시적 승인 필요** (claude-main 포함 전체 pool 적용).  

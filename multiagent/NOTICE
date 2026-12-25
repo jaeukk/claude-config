@@ -4,11 +4,11 @@ NOTICE — Third-Party Attributions
 Operating Principles (4원칙)
 ----------------------------
 
-The "운영 원칙 (Operating Principles)" section in the orchestrator instruction
-file (CLAUDE.md / AGENTS.md) applies the behavioral guidelines from the source
-below. Until 2026-09-29 it reproduced them verbatim; it now points to the
-`karpathy-guidelines` skill (~/.claude/skills/karpathy-guidelines/SKILL.md),
-which carries the text, and quotes only the closing success-indicator line.
+Until 2026-12-25 the orchestrator instruction file (CLAUDE.md / AGENTS.md) and the
+`karpathy-guidelines` skill of this repository carried the behavioral guidelines
+from the source below. That section and the skill are removed; the worker block
+named under "Modifications" and the archived files in `_archive/` still derive
+from them.
 Source:
 
   - Source:  https://github.com/multica-ai/andrej-karpathy-skills (CLAUDE.md)
@@ -21,8 +21,8 @@ Source:
 
 Modifications in this project (marked as "adapted"):
 
-  - Layered application for the orchestrator/worker split: the full four
-    principles bind the orchestrator session only.
+  - Layered application for the orchestrator/worker split: until 2026-12-25 the
+    full four principles bound the orchestrator session only.
   - The fixed "Worker 행동 규약" block in `_templates/worker-brief.md` is a
     derived translation for one-shot/headless workers: principles ② and ③
     as-is; principle ① translated to assumption-surfacing (workers have no

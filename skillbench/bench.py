@@ -588,7 +588,7 @@ ITEMS = {
     "claude-main": [],
     "karpathy-guidelines": [],
     "finding-unknowns": [],
-    "python-guidelines": [" the `python-guidelines` skill requires"],
+    "python-guidelines": [],
     "multiagent": [" through the `multiagent` skill", *AUDIT_RULE],
     "orchestration": [],
     **{a: [] for a in batch7.AGENTS},

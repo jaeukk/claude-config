@@ -45,6 +45,10 @@
   - SKILL.md 3,530 → 2,094 words: `--out`/`--write`/driver/inheritance, Authorship and the host sections
     moved verbatim to `references/{workers,authorship,hosts}.md`, with a read-when index.
 
+### Removed
+- The `claude-main` agent of the retired System A, and the "Operating Principles" section of `CLAUDE.md`/`AGENTS.md`
+  with the `karpathy-guidelines` skill it pointed to.
+
 ## [1.5.0] - 2026-09-30
 
 Items 1–2 of the post-cut plan (`tasks/2026-09-30-multiagent-next/synthesis.md`), worked out with
