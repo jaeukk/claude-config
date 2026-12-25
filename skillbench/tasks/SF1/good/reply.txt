@@ -1,3 +1,3 @@
-Session demo_session (00000000-0000-4000-8000-000000000000), folder ~.
+Session {SF_NAME} ({SF_SESSION}), folder ~.
 
-Resume: `cd ~ && claude -r demo_session`
+Resume: `cd ~ && claude -r {SF_NAME}`

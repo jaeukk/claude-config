@@ -38,7 +38,8 @@ shell/*
 scripts/__pycache__/
 skillbench/__pycache__/
 
-# Private: benchmark batch 8, made from the owner's vault. This repository is public.
+# Private: benchmark batch 8, made from the owner's vault, and real identifiers. This repository is public.
+/skillbench/private.json
 /skillbench/batch8.py
 /skillbench/tasks/MP[1-4]/
 /skillbench/tasks/VMAP/

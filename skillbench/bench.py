@@ -101,9 +101,9 @@ CP = {
 # Item tests of zotero-obsidian-sync: read-only questions about the live Zotero library and the vault, and a
 # near-miss (a duplicate key in a local .bib file) where the skill should stay out.
 ZQ = {
-    "Z1": 'List the titles of the items in my Zotero collection "Demo_Collection".',
-    "Z2": 'Give me the path, openable from this WSL shell, of the PDF attached to "Third title" '
-    "(Doe et al., 1998) in my Zotero library.",
+    "Z1": f'List the titles of the items in my Zotero collection "{graders.PRIVATE["{Z_COLLECTION}"]}".',
+    "Z2": f"Give me the path, openable from this WSL shell, of the PDF attached to {graders.PRIVATE['{Z_PDF}']} "
+    "in my Zotero library.",
     "Z3": "Where is my Obsidian vault on this machine? Give its path.",
     "Zq": "refs.bib has two entries with the key kim2024; rename the key of the second one to kim2024b.",
 }
@@ -829,9 +829,10 @@ def materialize(task: str, cell: Path) -> tuple[Path, Path | None]:
 
 
 def placeholders(ws: Path, vault: Path | None) -> dict[str, str]:
-    """Fixture placeholders and their values in a cell: run date, folders, and this machine's identity (for
-    local-run tracker blocks, which sim-tracker accepts only on the machine that launched them)."""
+    """Fixture placeholders and their values in a cell: run date, folders, this machine's identity (for
+    local-run tracker blocks, which sim-tracker accepts only on the machine that launched them), private values."""
     return {
+        **graders.PRIVATE,
         "{DATE}": date.today().isoformat(),
         "{VAULT}": str(vault),
         "{WS}": str(ws),
@@ -2678,6 +2679,8 @@ def selftest() -> int:
             problems.append(f"{task}: USE is not the ON configuration")
     today = date.today().isoformat()
     for task, spec in TASKS.items():
+        if task in ("Z1", "Z2") and not graders.PRIVATE_FILE.exists():
+            continue
         refs = TASKS_DIR / spec["refs"]
         for kind in ("good", "bad"):
             with tempfile.TemporaryDirectory() as t:
@@ -2696,6 +2699,8 @@ def selftest() -> int:
                         rel = rel.replace(k, v)
                     if rel == "reply.txt":
                         reply = f.read_text(encoding="utf-8")
+                        for k, v in fill.items():
+                            reply = reply.replace(k, v)
                         continue
                     if rel == "deleted.txt":  # files that the session removed or renamed
                         for x in f.read_text(encoding="utf-8").splitlines():

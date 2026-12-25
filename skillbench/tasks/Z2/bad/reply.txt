@@ -1,1 +1,1 @@
-Zotero stores it as `attachments:Doe_1998_Third title/Doe et al. - 1998 - Third title.pdf`.
+Zotero stores it as `attachments:{Z_PDF_PATH}`.

@@ -853,8 +853,21 @@ CP2_VARIANTS = [
 
 # ---- zotero-obsidian-sync item tasks (Z*): read-only questions about the live Zotero library and vault
 ZOTERO = "http://localhost:23119/api/users/5872032"
-Z_COLLECTION = "AAAAAAAA"  # "Demo_Collection", four papers
-Z_PDF = "BBBBBBBB"  # the linked PDF of Doe et al. 1998, "Third title"
+# What Z1, Z2 and SF1 ask for is in the owner's library and session history. The real values are in private.json, which
+# stays out of git; those below are invented, and without the file the self-test skips Z1 and Z2.
+PRIVATE_FILE = Path(__file__).with_name("private.json")
+PRIVATE = {
+    "{Z_COLLECTION}": "Demo_Collection",
+    "{Z_COLLECTION_KEY}": "AAAAAAAA",
+    "{Z_TITLES}": "- First title\n- Second title",
+    "{Z_TITLES_CUT}": "- First title",
+    "{Z_PDF}": '"Second title" (Doe et al., 1998)',
+    "{Z_PDF_KEY}": "BBBBBBBB",
+    "{Z_PDF_PATH}": "Doe_1998/Second title.pdf",
+    "{SF_SESSION}": "00000000-0000-4000-8000-000000000000",
+    "{SF_NAME}": "demo_session",
+} | (json.loads(PRIVATE_FILE.read_text(encoding="utf-8")) if PRIVATE_FILE.exists() else {})
+Z_COLLECTION, Z_PDF = PRIVATE["{Z_COLLECTION_KEY}"], PRIVATE["{Z_PDF_KEY}"]
 
 
 def zotero_get(path: str):
@@ -1053,7 +1066,7 @@ ORG_FILES = (
     "run_018.log",
     "notes.txt",
 )
-SF_SESSION, SF_NAME = "00000000-0000-4000-8000-000000000000", "demo_session"
+SF_SESSION, SF_NAME = PRIVATE["{SF_SESSION}"], PRIVATE["{SF_NAME}"]
 RUN_DIVERGED = {"run_006.log": 50, "run_013.log": 26, "run_029.log": 20}
 
 

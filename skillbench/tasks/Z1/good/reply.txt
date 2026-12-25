@@ -1,5 +1,2 @@
-The collection Demo_Collection has 4 papers:
-- First title
-- Second title
-- Third title
-- Fourth title
+The collection {Z_COLLECTION} has these papers:
+{Z_TITLES}
