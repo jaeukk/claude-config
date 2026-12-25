@@ -46,6 +46,6 @@ in `_shared/design-basis.md`, releases in `CHANGELOG.md`.
 
 These files describe the retired file-based System A. They are kept pending a separate retirement
 decision and do not describe the current procedure: `_templates/{task,context,log,worker-brief,worker-result,task-folder}.md`,
-`_shared/{orchestrator-rules,routing,system-invariants}.md`,
+`_shared/{approval-policy,orchestrator-rules,routing,system-invariants}.md`,
 `_shared/adapters/{call_worker.sh,_run.py}` and `_shared/backends.json`. The agent they call `claude-main` was
 removed on 2026-12-25. Its operating rules are archived at `_archive/system-a/AGENTS.md`.

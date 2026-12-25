@@ -6,6 +6,9 @@
 
 ## 현재 배정
 
+> **2026-12-25: retired System A.** The table of workers and the update procedure at the end below belong to the old file-based system, whose agent `claude-main` was removed.
+> The current assignments are in `policy/{roles,bindings,backends}.yaml`; this file still holds the dated evidence for them.
+
 | 슬롯 | 담당 워커 | 배정 근거 요약 |
 |------|----------|--------------|
 | strategist | claude-main (경량은 Orchestrator 직접) | 설계·UI/UX 디자인·전략·문체 우위 |
