@@ -1,6 +1,6 @@
 ---
 name: md-report
-description: Turn Markdown notes into a visual HTML report. One note becomes a faithful reading copy; several notes (a list, a folder, a topic) become a synthesized overview. The report leads with visuals that Markdown cannot carry - charts and atlases drawn from tables on the page, interactive slider plots of the notes' own formulas, small live demonstrations of constructions the notes define, labeled schematics and concept maps - plus key results, navigable contents, callouts, rendered math and light and dark themes. Every number, quote, formula, citekey and concept-map edge is checked mechanically against the source notes. Use when the user asks for an HTML version of a .md file, an "HTML report", or a visual report or overview of notes or a folder, or invokes /md-report. Markdown stays the default document format, so do not use this unless HTML is asked for. Reports are written outside the vault and are published as an Artifact only on request.
+description: Turn Markdown notes into a visual HTML report. One note becomes a faithful reading copy; several notes (a list, a folder, a topic) become a synthesized overview. Lead with table-backed charts and atlases, interactive plots of the notes' formulas, live demonstrations, labeled schematics, concept maps and key results. Include navigable contents, callouts, rendered math and light and dark themes. Every number, quote, formula, citekey and concept-map edge is checked mechanically against the source notes. Use when the user asks for an HTML version of a .md file, an "HTML report", or a visual report or overview of notes or a folder, or invokes /md-report. Use also for explicitly offline, phone-ready or remote report delivery and for requested side-by-side visual revisions of two images. Otherwise keep Markdown as the default unless HTML is requested. Keep reports outside the vault. Publishing requires a separate request.
 ---
 
 # md-report
@@ -11,6 +11,13 @@ This skill builds an HTML report from Markdown notes. The notes stay the source 
 - **Synthesis** (a folder, a topic, "a report about" some notes): condense into a narrative organized around visuals. Every claim names its notes.
 
 Files: `reference.md` (all component syntax; read it when writing a page), `example/` (a page that passes verification), `scripts/build.py` (assembles a page), `scripts/verify.py` (checks it). Leave `template.html` and the scripts unread unless a build or verify failure cannot be resolved from their output.
+
+## Offline delivery and visual comparisons
+
+Use `remote.md` only for an explicit remote, offline, standalone or phone-ready report, a private Drive delivery request, or a before/after visual comparison. Ordinary HTML, a mention of a remote server or a note about phones leaves the regular workflow unchanged.
+- For a remote report use a new unsynced local directory. Build in scratch. Replace steps 5–7 with the offline audit and delivery in `remote.md`. Give the interactive HTML, phone PDF and PNG. Skip Explorer.
+- Compare the selected figure or two image revisions on request. For an image pair alone, go straight to `remote.md` and skip the note workflow.
+- A remote copy stays local by default. A private Drive link needs a separate request and current provider evidence. Never enable sharing to make a link work.
 
 ## Where reports go
 

@@ -1,0 +1,47 @@
+/* Extra styles for the offline copy only. */
+:root {
+  --serif: Georgia, "Times New Roman", serif;
+  --sans: system-ui, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", monospace;
+}
+body { overflow-wrap: anywhere; }
+img { max-width: 100%; height: auto; }
+.callout > .label, .card .kicker { font-size: .78rem; }
+code, pre { font-size: max(.86em, 12px); }
+@media (max-width: 600px) {
+  .page { padding-block: 1.4rem 3rem; gap: 1.1rem; }
+  .toc { padding-block: 0; }
+  summary, .toc a, button, input, select { min-height: 44px; min-width: 44px; }
+  summary, .toc a { padding-block: 12px; }
+  .summary, .panel { padding: .95rem; }
+  .controls label { flex-wrap: wrap; max-width: 100%; }
+  .controls { gap: .3rem; }
+  .controls input[type="range"] { width: min(11rem, 42vw); }
+  th, td { padding: .36rem .45rem; }
+  main > h2 { margin-top: 2rem; }
+  dl.params { grid-template-columns: minmax(0, 1fr); }
+  .cite, .src, .illustrative-note, caption { font-size: .8rem; }
+}
+@page { size: 426px 840px; margin: 22px 18px 30px; }
+@media print {
+  html { print-color-adjust: exact; }
+  body { font-size: 16px; line-height: 1.48; }
+  .doc-head { border-top: 4px solid var(--accent); padding-top: 14px; margin-bottom: 1.2rem; }
+  .doc-head h1 { font-size: 1.68rem; }
+  .doc-head .meta { font-size: 13px; }
+  h2, h3, h4, summary, dt, caption { break-after: avoid; }
+  h2 { font-size: 1.28rem; }
+  main > h2, main > h3 { margin-top: 1.5rem; }
+  p, li { orphans: 3; widows: 3; }
+  .callout, .summary, .card, figure, tr, figcaption, .formula { break-inside: avoid; }
+  summary { min-height: auto; padding-block: 0; }
+  .table-wrap, .scroll-x, pre, mjx-container[display="true"] { overflow: visible; }
+  .scroll-x > svg.schematic { min-width: 0; }
+  pre { white-space: pre-wrap; }
+  table { width: 100%; font-size: 12px; }
+  th, td { padding: 4px; overflow-wrap: anywhere; }
+  .print-graphic { width: 100%; max-height: 525px; object-fit: contain; }
+  .static-state { color: var(--muted); font: 13px/1.45 var(--sans); margin-block: .5rem; }
+  .panel, .summary { padding: 12px; }
+  .flip figure + figure { margin-top: 1.3rem; }
+}
