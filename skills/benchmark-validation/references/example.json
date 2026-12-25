@@ -1,0 +1,65 @@
+{
+  "reference": {
+    "implementation": "analytic square area",
+    "source": "geometry, area = side squared",
+    "definition": "area of square",
+    "units": "cm^2",
+    "normalization": "physical area",
+    "parameters": {
+      "dimension": 2
+    },
+    "stopping_rule": "one evaluation per length"
+  },
+  "candidate": {
+    "implementation": "triangulation",
+    "source": "synthetic mesh area example v1",
+    "definition": "area of square",
+    "units": "cm^2",
+    "normalization": "physical area",
+    "parameters": {
+      "dimension": 2
+    },
+    "stopping_rule": "one evaluation per length"
+  },
+  "budget": {
+    "limit": 3,
+    "used": 3,
+    "unit": "evaluations",
+    "basis": "one test and two controls"
+  },
+  "cases": [
+    {
+      "name": "area",
+      "kind": "test",
+      "input": "side 3 cm",
+      "expected": 9,
+      "observed": 9,
+      "atol": 0,
+      "uncertainty": 0,
+      "basis": "small integers are exactly representable",
+      "evidence": "synthetic trial 1, two triangles of area 4.5"
+    },
+    {
+      "name": "unit square",
+      "kind": "positive",
+      "input": "side 1 cm",
+      "expected": 1,
+      "observed": 1,
+      "atol": 0,
+      "uncertainty": 0,
+      "basis": "exact halves",
+      "evidence": "synthetic trial 2, two triangles of area 0.5"
+    },
+    {
+      "name": "missing triangle",
+      "kind": "negative",
+      "input": "side 2 cm, second triangle omitted",
+      "expected": 4,
+      "observed": 2,
+      "atol": 0,
+      "uncertainty": 0,
+      "basis": "exact integer area",
+      "evidence": "synthetic trial 3, one triangle of area 2"
+    }
+  ]
+}

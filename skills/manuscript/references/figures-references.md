@@ -7,6 +7,9 @@ The rules cited as "rule N" are the five rules in `SKILL.md`.
 A figure file in the paper's folder is a copy. Its source is a script and a dataset on the code
 side of the project.
 
+- When a tracked `*_figure-dependencies/manifest.json` covers this paper, use
+  figure-dependencies to find affected figures and claims before editing. Keep the previous
+  snapshot for comparison. Check the new render, labels and citations before recording a revision.
 - **Trace before touching.** For each figure you add or change, find the script and the data that
   drew it and record them above its `\includegraphics`:
   `% src: code 20_Data/<topic>/<run>/plot_x.py`. If you cannot find the script, say so. Do not

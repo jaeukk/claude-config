@@ -111,10 +111,13 @@ table entries, labels inside a figure.
   headers of its outputs, not the note's summary: software version, stopping rule, sampling,
   resolution, seeds, sample counts. Where the archive holds runs of more than one kind (two
   versions, two protocols), count each kind.
-- **Figures (`F`).** For each included figure: the script or notebook cell and the input files
-  that drew it; whether the included file is the same as the render kept in the project's figure
-  folder (`cmp`, or both rendered at the same resolution); whether the inputs changed after the
-  figure was made. Rerun the script on a copy of the inputs and compare. Read the script's
+- **Figures (`F`).** When this paper has a tracked `*_figure-dependencies/manifest.json`, run
+  the figure-dependencies check with `--render` first. Keep the baseline fixed. Use its report
+  to locate affected passages and continue the full check even if nothing changed.
+  For each included figure, identify the script or notebook cell and the input files
+  that drew it. Compare the included file with the render kept in the project's figure
+  folder using `cmp` or by rendering both at the same resolution. Check whether the inputs
+  changed after the figure was made. Rerun the script on a copy of the inputs and compare. Read the script's
   selection rules (search windows, thresholds, what is omitted or clipped) against the caption.
 - **Citations (`R`).** For each cited work, at each place it is cited: what the sentence
   attributes to it, and whether the work says so. Open the work (`drafting.md`, "Statements about

@@ -20,16 +20,16 @@ set -euo pipefail
 
 SRC="$HOME/.claude/skills"
 
-CODEX=(caveman-skill cpp-guidelines finding-unknowns manuscript md-report multiagent organizer
-       prepare-arxiv-submission python-guidelines research-note sim-tracker sim-update
-       zotero-obsidian-sync)
+CODEX=(benchmark-validation caveman-skill cpp-guidelines figure-dependencies finding-unknowns
+       manuscript md-report multiagent organizer prepare-arxiv-submission python-guidelines
+       research-note research-plan-review sim-tracker sim-update zotero-obsidian-sync)
 
 # agy: no multiagent (agy is not a conductor host and has no backend in the engine).
 # orca-cli, orca-computer-use and orchestration are Orca's skills, linked into ~/.claude/skills from
 # ~/.agents/skills on a machine that runs Orca; drop them from this list on one that does not.
-AGY=(caveman-skill cpp-guidelines finding-unknowns manuscript
-     md-report orca-cli orca-computer-use orchestration organizer prepare-arxiv-submission
-     python-guidelines research-note sim-tracker sim-update zotero-obsidian-sync)
+AGY=(benchmark-validation caveman-skill cpp-guidelines figure-dependencies finding-unknowns
+     manuscript md-report orca-cli orca-computer-use orchestration organizer prepare-arxiv-submission
+     python-guidelines research-note research-plan-review sim-tracker sim-update zotero-obsidian-sync)
 
 status=0
 
