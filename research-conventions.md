@@ -162,6 +162,8 @@ use (paper writing, future work), read by someone without this session's context
   that hasn't been carried out — e.g. "training", "held-out", "ML target/slots"
   for least-squares fits when no machine-learning model exists yet. It gives the
   wrong impression. Name planned methods only as plans.
+- **Project vocabulary** (required and forbidden terms, for papers and reports too):
+  `~/10_Projects/Research_Vocabulary.md`.
 
 # Zotero
 

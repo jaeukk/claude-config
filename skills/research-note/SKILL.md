@@ -82,7 +82,7 @@ Define a generating function ($f(x,y) = [1+\cos K(x^2+y^2)]/2$, level cut at $1/
 - Automations and long-running sessions change ResearchPlan only to tick ✅, reschedule ⏳/📅, or add a task line. An automation brief that mentions ResearchPlan says so.
 - `# Plan` names which ResearchPlan tasks today serves; a `# Next Steps` item that becomes real work is added as a `#task` line linking back to the note. Edit task lines in place; never move a line or change its `^id`, because daily notes block-link into them. When moving content out, keep any heading that a `02_Confirmed/` note links to, as a one-line stub pointing to the new location.
 
-**Project vocabulary.** Read the project's `CLAUDE.md` for required terms. Multistealthy: `$\otimes$` for convolution; call these models disordered or hyperuniform (HU), never SHU or stealthy.
+**Project vocabulary.** Read the project's `CLAUDE.md` and its section in `~/10_Projects/Research_Vocabulary.md` for required and forbidden terms.
 
 **Provenance sidebars** go in `>[!info]` callouts: per-sample file inventories, formats, who ran what. Keeps the main flow on the science.
 
