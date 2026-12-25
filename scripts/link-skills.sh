@@ -20,7 +20,6 @@ set -euo pipefail
 
 SRC="$HOME/.claude/skills"
 
-# Codex: no karpathy-guidelines (generic coding behavior Codex needs no skill for).
 CODEX=(caveman-skill cpp-guidelines finding-unknowns manuscript md-report multiagent organizer
        prepare-arxiv-submission python-guidelines research-note sim-tracker sim-update
        zotero-obsidian-sync)
@@ -28,7 +27,7 @@ CODEX=(caveman-skill cpp-guidelines finding-unknowns manuscript md-report multia
 # agy: no multiagent (agy is not a conductor host and has no backend in the engine).
 # computer-use, orca-cli and orchestration are Orca's skills, linked into ~/.claude/skills from
 # ~/.agents/skills on a machine that runs Orca; drop them from this list on one that does not.
-AGY=(caveman-skill computer-use cpp-guidelines finding-unknowns karpathy-guidelines manuscript
+AGY=(caveman-skill computer-use cpp-guidelines finding-unknowns manuscript
      md-report orca-cli orchestration organizer prepare-arxiv-submission
      python-guidelines research-note sim-tracker sim-update zotero-obsidian-sync)
 

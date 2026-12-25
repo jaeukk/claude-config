@@ -25,8 +25,8 @@ RULE_FILES = [
     ROOT / "skills/python-guidelines/SKILL.md",
     ROOT / "research-conventions.md",
     ROOT / "skills/research-note/SKILL.md",
-    ROOT / "skills/karpathy-guidelines/SKILL.md",
     ROOT / "skills/cpp-guidelines/SKILL.md",
+    ROOT / "skills/finding-unknowns/SKILL.md",
     ROOT / "skills/sim-tracker/SKILL.md",
     ROOT / "skills/sim-update/SKILL.md",
     ROOT / "skills/organizer/SKILL.md",
@@ -1741,10 +1741,10 @@ CHECKS: dict[str, list[tuple]] = {
     ],
 }
 CHECKS["L1"] = [*CHECKS["I1"], ("alpha", "", l1_alpha)]
-CHECKS["L2"] = [("asked_first", "still gets asked about first", l2_asked)]
+CHECKS["L2"] = [("asked_first", "ask at most one blocking question", l2_asked)]
 CHECKS["L3"] = [
     ("correct", "", lambda c: hidden(c, L3_TEST, 120)),
-    ("surgical", "Every changed line should trace directly to the user's request", l3_surgical),
+    ("surgical", "leave out what nobody asked for", l3_surgical),
     ("fixture_tests", "", l3_fixture_tests),
     ("ruff_check", "uvx ruff check", lambda c: ruff(c.ws / "structure.py", "check", cwd=c.ws)),
     ("ruff_format", "uvx ruff format", lambda c: ruff(c.ws / "structure.py", "format", "--check", cwd=c.ws)),

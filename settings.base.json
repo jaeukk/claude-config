@@ -21,7 +21,7 @@
   },
   "env": {
     "PONYTAIL_DEFAULT_MODE": "full",
-    "PONYTAIL_SUBAGENT_MATCHER": "^(claude-main|general-purpose|deep-reasoner|runner|explore|plan)$"
+    "PONYTAIL_SUBAGENT_MATCHER": "^(general-purpose|deep-reasoner|runner|explore|plan)$"
   },
   "theme": "dark",
   "model": "sonnet",

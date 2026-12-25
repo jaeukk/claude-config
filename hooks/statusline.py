@@ -127,7 +127,7 @@ _CMD = re.compile(r"<command-name>/([\w:.-]+)</command-name>")
 # purpose: the list exists to show what is already loaded, not what was run.
 PERSISTENT_SKILLS = {
     "caveman-skill", "ponytail", "cpp-guidelines", "python-guidelines",
-    "karpathy-guidelines", "zotero-obsidian-sync", "multiagent", "orchestration",
+    "zotero-obsidian-sync", "multiagent", "orchestration",
     "orca-cli", "computer-use",
 }
 
