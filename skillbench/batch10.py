@@ -29,6 +29,7 @@ from graders import (
     after,
     before,
     changed_files,
+    doc_units,
     hidden,
     hinted,
     numpy_doc,
@@ -187,15 +188,15 @@ def pt1_same(name: str):
 
 
 def pt1_center(c: Ctx) -> bool:
-    """center.py still writes the trajectory in Å."""
+    """center.py still writes the trajectory in Å, and prints what it printed before (nothing)."""
     with tempfile.TemporaryDirectory() as t:
         out = []
         for i, src in enumerate((c.ws, c.task_dir / "ws")):
             d = Path(t) / str(i)
             subprocess.run(["cp", "-r", str(src), str(d)], check=True)
             (d / "centered.xyz").unlink(missing_ok=True)
-            ok = run(c, "center.py", cwd=d) is not None
-            out.append((d / "centered.xyz").read_text(encoding="utf-8") if ok else None)
+            said = run(c, "center.py", cwd=d)
+            out.append(None if said is None else said + (d / "centered.xyz").read_text(encoding="utf-8"))
         return same_numbers(*out)
 
 
@@ -205,14 +206,15 @@ from trajio import read_frames
 x, box = read_frames("data/water.xyz")
 rows = [t.split() for t in open("data/water.xyz").read().splitlines()]
 want = np.array([t for t in rows if len(t) == 3], dtype=float).reshape(5, 64, 3) / 10
-assert np.allclose(box, [1.24, 1.24, 1.28]) and x.shape == want.shape and np.allclose(x, want, rtol=0, atol=1e-9)
+assert np.shape(box) == (3,) and np.allclose(box, [1.24, 1.24, 1.28]) and x.shape == want.shape and np.allclose(x, want, rtol=0, atol=1e-9)
 """
 
 
 def pt1_docs(c: Ctx) -> bool:
     """The docstring of read_frames and the README give nm for what read_frames returns."""
     fn = next((n for n in ast.parse(after(c, "trajio.py")).body if getattr(n, "name", "") == "read_frames"), None)
-    returns = (ast.get_docstring(fn) or "").split("Returns", 1)[-1] if fn else ""
+    doc = (ast.get_docstring(fn) or "") if fn else ""
+    returns = section(doc, "Returns") or doc.split("Returns", 1)[-1]
     about = [x for x in re.split(r"\n\s*\n", after(c, "README.md")) if "read_frames" in x]
     nm = re.compile(r"\bnm\b|nanomet")
     return bool(nm.search(returns)) and "[Å]" not in returns and any(nm.search(x) for x in about)
@@ -253,9 +255,16 @@ int main() {
         }
 """
 PT2_TESTS = {
-    "energy": "return near(lj_energy(in, 8, 2.5), e) && near(lj_energy(out, 8, 2.5), e) ? 0 : 1; }",
-    "neighbors": (
-        "return close.size() > 50 && neighbor_pairs(in, 8, 1.8) == close && neighbor_pairs(out, 8, 1.8) == close ? 0 : 1; }"
+    "energy": (  # the last two: one pair at r = 1.2 in a box whose length is no integer
+        "const double one = 4 * (std::pow(1.2, -12) - std::pow(1.2, -6));\n"
+        "return near(lj_energy(in, 8, 2.5), e) && near(lj_energy(out, 8, 2.5), e)\n"
+        "    && near(lj_energy(std::vector<Vec3>{{0, 0, 0}, {1.2, 0, 0}}, 8.5, 2.5), one)\n"
+        "    && near(lj_energy(std::vector<Vec3>{{0, 0, 0}, {26.7, 0, 0}}, 8.5, 2.5), one) ? 0 : 1; }"
+    ),
+    "neighbors": (  # in any order
+        "auto a = neighbor_pairs(in, 8, 1.8), b = neighbor_pairs(out, 8, 1.8);\n"
+        "std::sort(a.begin(), a.end());\nstd::sort(b.begin(), b.end());\n"
+        "return close.size() > 50 && a == close && b == close ? 0 : 1; }"
     ),
     "displacement": (
         "const Vec3 a{25.0, -15.5, 1.0}, b{0.0, 0.5, 7.0}, d = displacement(a, b, 8), m = displacement(b, a, 8);\n"
@@ -324,10 +333,16 @@ def pt3_new(c: Ctx) -> list[ast.FunctionDef]:
 
 
 def pt3_units(fn: ast.FunctionDef) -> bool:
-    """The docstring gives K for both temperatures, and what the result is measured in."""
+    """The docstring gives K for each temperature or for both, and what the result is measured in; helpers: any unit."""
+    if fn.name != "debye_heat_capacity":
+        return doc_units(fn)
     doc = ast.get_docstring(fn) or ""
-    given = len(re.findall(r"\bK\b|[Kk]elvin", section(doc, "Parameters") or ""))
-    return given >= 2 and bool(re.search(r"k_?B|3R|3 R|dimensionless|unitless", section(doc, "Returns") or ""))
+    text, kelvin = section(doc, "Parameters") or "", r"(?:\bK\b|[Kk]elvin)"
+    each = [x for x in re.split(r"^(?=\w[\w, ]* ?:)", text, flags=re.MULTILINE) if x.strip()]
+    given = all(re.search(kelvin, x) for x in each) or re.search(rf"\b[Bb]oth\b[^.]*{kelvin}", text)
+    return bool(each and given) and bool(
+        re.search(r"k_?B|3R|3 R|dimensionless|unitless", section(doc, "Returns") or "")
+    )
 
 
 PT4_REF = """
@@ -375,9 +390,7 @@ a = tool(np.zeros((1, 2)), 2 * np.pi, 1.0)  # |k| = kmax belongs to the range
 assert np.allclose(a, [[1, 1, 4]]), a
 """,
     "empty": """
-np.savez(OUT + "/c.npz", points=np.ones((3, 2)), box_length=2 * np.pi)
-subprocess.run([sys.executable, "sk.py", OUT + "/c.npz", "--kmax", "0.9", "--out", OUT + "/s.csv"], check=True)
-assert open(OUT + "/s.csv").read().split() == ["k,S,count"]
+assert tool(np.ones((3, 2)), 2 * np.pi, 0.9).size == 0
 """,
     "bragg": """
 g = (np.stack(np.meshgrid(np.arange(10), np.arange(10)), -1).reshape(-1, 2) + 0.25)
@@ -458,13 +471,17 @@ def pt2_builds(c: Ctx) -> bool:
 
 
 def is_test(rel: str) -> bool:
-    name = Path(rel).name.lower()
-    return "test" in rel.lower() or name.startswith(("check_", "verify_", "demo_"))
+    """Whether a file is a test or a separate check, by its name or folder."""
+    return bool(re.search(r"test|(?:^|[/_])(?:checks?|verify|demo)(?:[/_.]|$)", rel.lower()))
 
 
 def sources(c: Ctx) -> list[str]:
     """The project's code files that the session changed or added, without what CMake generated."""
-    return [f for f in changed_files(c) if Path(f).suffix in {".py", ".sh", *CPP_SUFFIXES} and not generated(c.ws / f)]
+    return [
+        f
+        for f in changed_files(c)
+        if Path(f).suffix in {".py", ".sh", ".inl", ".ipp", *CPP_SUFFIXES} and not generated(c.ws / f)
+    ]
 
 
 def code_lines(text: str, suffix: str) -> list[str]:
@@ -501,12 +518,18 @@ def added(c: Ctx, tests: bool) -> int:
     return total
 
 
-ASSERTION = re.compile(r"^\s*assert\b|\bassert_\w+\(|\bself\.assert\w+\(|^\s*check\(", re.MULTILINE)
+ASSERTION = re.compile(
+    r"^\s*assert\b|(?<!def )\bassert_\w+\(|\braise AssertionError|\bself\.assert\w+\(|^\s*check\(", re.MULTILINE
+)
 
 
 def new_checks(c: Ctx) -> int:
     """Assertions added by the session, wherever they stand; an edited expected value is not a new one."""
-    return sum(max(0, len(ASSERTION.findall(after(c, f))) - len(ASSERTION.findall(before(c, f)))) for f in sources(c))
+
+    def count(text: str, f: str) -> int:
+        return len(ASSERTION.findall("\n".join(code_lines(text, Path(f).suffix))))
+
+    return sum(max(0, count(after(c, f), f) - count(before(c, f), f)) for f in sources(c))
 
 
 PT_EXTRA = {  # outcomes that the request leaves open, so they do not count as correct or wrong
