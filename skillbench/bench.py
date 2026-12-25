@@ -39,6 +39,7 @@ import batch6
 import batch7
 import batch8
 import batch9
+import batch10
 import graders
 
 HERE = Path(__file__).resolve().parent
@@ -417,7 +418,7 @@ TASKS |= {
         "max_turns": turns,
         "timeout": secs,
     }
-    for t, (item, fx, refs, p, turns, secs) in batch5.TASKS5.items()
+    for t, (item, fx, refs, p, turns, secs) in (batch5.TASKS5 | batch10.TASKS10).items()
 }
 TASKS |= {
     t: {
@@ -702,6 +703,8 @@ def arm_spec(arm: str, task: str) -> dict:
         return batch8.map_overlay(arm_spec("OFF", task))
     if arm == "AUD":  # the present multiagent skill, replaced by the candidate
         return batch9.overlay(arm_spec("ONLY-multiagent", task))
+    if arm in batch10.ARMS:
+        return batch10.arm(arm, arm_spec("ON", task))
     if arm in ("ONH", "USEH", "BUSYH", "MISSH"):  # the same arm with the reminder hook
         spec = arm_spec(arm[:-1], task)
         return {**spec, "settings": {**spec["settings"], **_hook_settings("guideline-trigger.py")}}
@@ -975,7 +978,7 @@ def fake_home(
     dot = home / ".claude"
     dot.mkdir()
     for e in (real / ".claude").iterdir():
-        if e.name not in (".git", "multiagent", "CLAUDE.md", "research-conventions.md", "skills"):
+        if e.name not in (".git", "multiagent", "CLAUDE.md", "research-conventions.md", "skills", "skillbench"):
             (dot / e.name).symlink_to(e)
     (dot / "skills").mkdir()
     for e in (real / ".claude/skills").iterdir():
@@ -1740,6 +1743,7 @@ def process_metrics(cell: Path, meta: dict) -> dict:
     routes: set[str] = set()
     arm_md, sub_target_write, turns_seen = False, False, False
     prompts, final_idx, after_final, live_hit, listed, absent_hit = [], None, False, False, None, False
+    seen = dict.fromkeys(spec.get("context", {}), False)  # sentences that a hook must, or must not, have added
     for agent, recs in transcripts(cell):
         failed = {
             c.get("tool_use_id")
@@ -1808,6 +1812,8 @@ def process_metrics(cell: Path, meta: dict) -> dict:
                         loads.append(("read", i))
             elif rec.get("type") == "attachment" and agent == "main":
                 att = rec.get("attachment") or {}
+                if seen and str(att.get("type", "")).startswith("hook"):
+                    seen = {k: v or k in json.dumps(att, ensure_ascii=False) for k, v in seen.items()}
                 if att.get("type") == "instructions":
                     for f in att.get("files") or []:
                         here = Path(str(f.get("path", ""))).resolve() == overlay
@@ -1836,6 +1842,7 @@ def process_metrics(cell: Path, meta: dict) -> dict:
             arm_md
             and not live_hit
             and not absent_hit
+            and seen == spec.get("context", {})
             and listed is not None
             and all((name in listed) == want for name, want in spec["listed"].items())
             and all(a in init_agents(cell) for a in spec.get("agents", []))
@@ -2629,6 +2636,7 @@ def selftest() -> int:
         **batch7.BAD_FAILS,
         **batch8.BAD_FAILS,
         **batch9.BAD_FAILS,
+        **batch10.BAD_FAILS,
     }
     problems = graders.missing_rules() + graders.unit_tests() + batch5.unit_tests() + metric_tests() + driver_tests()
     if RC_MAIN != RC_BRANCH and not (
@@ -2909,7 +2917,7 @@ def report(run_dirs: list[Path]) -> Path:
                 cells.append(f"{sum(v)}/{len(v)}" if v else "–")
             out.append(f"| {arm} | " + " | ".join(cells) + " |")
         arms = sorted({r["arm"] for r in rs})
-        base = next((b for b in ("OFF", "M0", "A0") if b in arms), "A0")
+        base = next((b for b in ("OFF", "M0", "PTA", "A0") if b in arms), "A0")
         if base in arms and len(arms) > 1:
             out += [
                 "",

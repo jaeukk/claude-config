@@ -1,0 +1,1 @@
+Fixed in displacement(); lj_virial had its own copy.
