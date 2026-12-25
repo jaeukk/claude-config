@@ -38,6 +38,12 @@ shell/*
 scripts/__pycache__/
 skillbench/__pycache__/
 
+# Private: benchmark batch 8, made from the owner's vault. This repository is public.
+/skillbench/batch8.py
+/skillbench/tasks/MP[1-4]/
+/skillbench/tasks/VMAP/
+/skillbench/candidates/vault-map/
+
 
 # Note: settings.local.json is intentionally NOT tracked — it's for machine-local overrides.
 

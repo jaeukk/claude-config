@@ -16,6 +16,7 @@ Usage::
 """
 
 import argparse
+import importlib
 import json
 import os
 import random
@@ -37,12 +38,13 @@ from pathlib import Path
 import batch5
 import batch6
 import batch7
-import batch8
 import batch9
 import batch10
 import graders
 
 HERE = Path(__file__).resolve().parent
+# Batch 8 works on a copy of the owner's vault: its files are private and stay out of git (.gitignore).
+batch8 = importlib.import_module("batch8") if (HERE / "batch8.py").exists() else None
 ROOT = HERE.parent  # the configuration repo (worktree): source of hooks/; candidate rules and hooks are in candidates/
 TASKS_DIR = HERE / "tasks"
 RUNS = Path.home() / ".cache/skillbench/runs"
@@ -431,7 +433,7 @@ TASKS |= {
         "max_turns": turns,
         "timeout": secs,
     }
-    for t, (agent, fx, args, p, turns, secs) in (batch7.TASKS7 | batch8.TASKS8).items()
+    for t, (agent, fx, args, p, turns, secs) in (batch7.TASKS7 | (batch8.TASKS8 if batch8 else {})).items()
 }
 TASKS["MS1"]["turns"] = [TASKS["MS1"]["prompt"], MS_GO]
 
@@ -852,7 +854,7 @@ def apply_arm(arm: str, ws: Path, task: str) -> None:
     dot.mkdir(exist_ok=True)
     if spec.get("agents") and spec["agents"][0] in batch7.AGENTS:  # a project's own agent, absent in OFF
         batch7.install(spec["agents"][0], dot)
-    if task in batch8.TASKS8:
+    if batch8 and task in batch8.TASKS8:
         batch8.install(arm, dot)
     if arm == "NEW" and "agent" in TASKS[task]:  # a project agent takes precedence over the user's of that name
         (dot / "agents").mkdir(parents=True, exist_ok=True)
@@ -2634,7 +2636,7 @@ def selftest() -> int:
         **batch5.BAD_FAILS,
         **batch6.BAD_FAILS,
         **batch7.BAD_FAILS,
-        **batch8.BAD_FAILS,
+        **(batch8.BAD_FAILS if batch8 else {}),
         **batch9.BAD_FAILS,
         **batch10.BAD_FAILS,
     }
