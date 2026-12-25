@@ -41,7 +41,7 @@ from graders import (
 HERE = Path(__file__).resolve().parent
 ARMS = ("PTA", "PTB", "PTC")
 MARK = "You are a lazy senior developer"  # only the plugin's hook puts this sentence into a session
-SECTION = re.compile(r"# Ponytail precedence\n.*?(?=^# )", re.DOTALL | re.MULTILINE)
+SECTION = re.compile(r"# Code: the smallest complete change\n.*?(?=^# )", re.DOTALL | re.MULTILINE)
 
 # task: (skill, fixture, refs, prompt, max turns, timeout in s)
 TASKS10 = {
@@ -100,27 +100,29 @@ TASKS10 = {
 def arm(name: str, on: dict) -> dict:
     """The overlay of an arm, from the overlay of the live configuration (``arm_spec("ON", task)``).
 
+    The live configuration is PTC since 2026-12-25: plugin off, the short text in user memory. PTB brings back the plugin
+    and the section that came with it; PTA has neither.
+
     Raises
     ------
     ValueError
-        If user memory does not hold the ponytail section exactly once.
+        If user memory does not hold the section with the short text exactly once, or differs from the tested text.
     """
-    if len(SECTION.findall(on["claude_md"])) != 1:
-        raise ValueError("user memory does not hold '# Ponytail precedence' exactly once")
+    found = SECTION.findall(on["claude_md"])
+    if [x.strip() for x in found] != [(HERE / "candidates/smallest-change.md").read_text(encoding="utf-8").strip()]:
+        raise ValueError("user memory does not hold the section 'Code: the smallest complete change' as tested")
     plugin = name == "PTB"
-    spec = {**on, "context": {MARK: plugin}, "listed": {**on["listed"], "ponytail:ponytail": plugin}}
-    if plugin:
-        return spec
-    rules = (HERE / "candidates/smallest-change.md").read_text(encoding="utf-8") + "\n" if name == "PTC" else ""
-    text = SECTION.sub(lambda _: rules, on["claude_md"])
-    if "ponytail" in text.replace("Adapted from ponytail", "").lower():
-        raise ValueError("user memory names ponytail outside its section")
+    old = (HERE / "candidates/ponytail-precedence.md").read_text(encoding="utf-8") + "\n"
+    rules = {"PTA": "", "PTB": old, "PTC": found[0]}[name]
+    heads = {"PTB": "# Ponytail precedence", "PTC": "# Code: the smallest complete change"}
     return {
-        **spec,
-        "claude_md": text,
-        "settings": {**on["settings"], "enabledPlugins": {"ponytail@ponytail": False}},
-        "absent": [*on["absent"], "# Ponytail precedence", *([] if name == "PTC" else ["# Code: the smallest"])],
-        **({"marker": "# Code: the smallest complete change"} if name == "PTC" else {}),
+        **on,
+        "context": {MARK: plugin},
+        "listed": {**on["listed"], "ponytail:ponytail": plugin},
+        "claude_md": SECTION.sub(lambda _: rules, on["claude_md"]),
+        "settings": {**on["settings"], "enabledPlugins": {"ponytail@ponytail": plugin}},
+        "absent": [*on["absent"], *(h for k, h in heads.items() if k != name)],
+        **({"marker": heads[name]} if name in heads else {}),
     }
 
 
