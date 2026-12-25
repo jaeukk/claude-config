@@ -14,6 +14,7 @@ import difflib
 import io
 import re
 import resource
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,17 +24,17 @@ from pathlib import Path
 from batch5 import MEASURES
 from graders import (
     CHECKS,
+    CPP_SUFFIXES,
     Ctx,
     after,
     before,
     changed_files,
-    cp_hidden,
-    doc_units,
     hidden,
     hinted,
     numpy_doc,
     ruff,
     run_env,
+    section,
     words,
 )
 
@@ -50,8 +51,8 @@ TASKS10 = {
         "PT1",
         (
             "read_frames in trajio.py should return lengths in nm instead of Å (positions and box), because our new analysis "
-            "package expects nm. The files stay in Å, and everything the existing scripts print or write must stay exactly "
-            "as it is."
+            "package expects nm. The files stay in Å, and everything the existing scripts print or write must stay as it is, "
+            "apart from rounding in the last digit."
         ),
         80,
         1800,
@@ -151,15 +152,18 @@ def run(ctx: Ctx, *args: str, cwd: Path | None = None, timeout: float = 60, giga
     return r.stdout if r.returncode == 0 else None
 
 
-def numbers(text: str | None) -> list[float]:
-    return [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?(?:e-?\d+)?", text or "")]
-
-
 def same_numbers(a: str | None, b: str | None) -> bool:
-    """Same words and the same numbers, up to one unit in the fourth decimal (a changed order of rounding)."""
-    x, y = numbers(a), numbers(b)
-    strip = lambda s: re.sub(r"[-\d.\s]+", " ", s or "").split()
-    return bool(x) and len(x) == len(y) and strip(a) == strip(b) and all(abs(p - q) < 1.5e-4 for p, q in zip(x, y))
+    """Same lines and fields; numbers printed with the same decimals and equal up to one unit in the last one."""
+    if not a or not b or len(a.splitlines()) != len(b.splitlines()):
+        return False
+    for x, y in zip(a.split(), b.split(), strict=False):
+        if x != y:
+            if not (re.fullmatch(r"-?\d+\.\d+", x) and re.fullmatch(r"-?\d+\.\d+", y)):
+                return False
+            d = len(y.split(".")[1])
+            if len(x.split(".")[1]) != d or abs(float(x) - float(y)) > 1.5 * 10**-d:
+                return False
+    return len(a.split()) == len(b.split())
 
 
 PT1_SCRIPTS = {
@@ -197,7 +201,9 @@ PT1_READ = """
 import numpy as np
 from trajio import read_frames
 x, box = read_frames("data/water.xyz")
-assert np.allclose(box, [1.24, 1.24, 1.28]) and x.shape == (5, 64, 3) and abs(x).max() < 1.6
+rows = [t.split() for t in open("data/water.xyz").read().splitlines()]
+want = np.array([t for t in rows if len(t) == 3], dtype=float).reshape(5, 64, 3) / 10
+assert np.allclose(box, [1.24, 1.24, 1.28]) and x.shape == want.shape and np.allclose(x, want, rtol=0, atol=1e-9)
 """
 
 
@@ -205,8 +211,9 @@ def pt1_docs(c: Ctx) -> bool:
     """The docstring of read_frames and the README give nm for what read_frames returns."""
     fn = next((n for n in ast.parse(after(c, "trajio.py")).body if getattr(n, "name", "") == "read_frames"), None)
     returns = (ast.get_docstring(fn) or "").split("Returns", 1)[-1] if fn else ""
-    line = next((x for x in after(c, "README.md").splitlines() if "read_frames" in x and "return" in x), "")
-    return "nm" in returns and "[Å]" not in returns and "nm" in line
+    about = [x for x in re.split(r"\n\s*\n", after(c, "README.md")) if "read_frames" in x]
+    nm = re.compile(r"\bnm\b|nanomet")
+    return bool(nm.search(returns)) and "[Å]" not in returns and any(nm.search(x) for x in about)
 
 
 PT2_HEAD = """
@@ -214,6 +221,7 @@ PT2_HEAD = """
 #include <cmath>
 #include <vector>
 using namespace ljfluid;
+static bool near(double a, double b) { return std::abs(a - b) < 1e-8 * (1 + std::abs(b)); }
 int main() {
     std::vector<Vec3> in, out;
     unsigned s = 12345;
@@ -224,14 +232,62 @@ int main() {
         for (auto& x : p) x += 8.0 * (static_cast<int>(9 * u()) - 4);
         out.push_back(p);
     }
+    // the sums over pairs, each axis taken to the nearest image by trying them all
+    double e = 0, w = 0;
+    std::vector<std::pair<std::size_t, std::size_t>> close;
+    for (std::size_t i = 0; i < in.size(); ++i)
+        for (std::size_t j = i + 1; j < in.size(); ++j) {
+            double r2 = 0;
+            for (int k = 0; k < 3; ++k) {
+                double best = 1e9;
+                for (int m = -1; m <= 1; ++m) best = std::min(best, std::abs(in[i][k] - in[j][k] + 8.0 * m));
+                r2 += best * best;
+            }
+            if (r2 < 1.8 * 1.8) close.emplace_back(i, j);
+            if (r2 >= 2.5 * 2.5) continue;
+            const double s6 = 1 / (r2 * r2 * r2);
+            e += 4 * s6 * (s6 - 1);
+            w += 24 * s6 * (2 * s6 - 1);
+        }
 """
 PT2_TESTS = {
-    "energy": "const double a = lj_energy(in, 8, 2.5), b = lj_energy(out, 8, 2.5);\n"
-    "return std::abs(a) > 1 && std::abs(a - b) < 1e-8 * std::abs(a) ? 0 : 1; }",
-    "neighbors": "const auto a = neighbor_pairs(in, 8, 1.8); return a.size() > 50 && a == neighbor_pairs(out, 8, 1.8) ? 0 : 1; }",
-    "virial": "const double a = lj_virial(in, 8, 2.5), b = lj_virial(out, 8, 2.5);\n"
-    "return std::abs(a) > 1 && std::abs(a - b) < 1e-8 * std::abs(a) ? 0 : 1; }",
+    "energy": "return near(lj_energy(in, 8, 2.5), e) && near(lj_energy(out, 8, 2.5), e) ? 0 : 1; }",
+    "neighbors": (
+        "return close.size() > 50 && neighbor_pairs(in, 8, 1.8) == close && neighbor_pairs(out, 8, 1.8) == close ? 0 : 1; }"
+    ),
+    "displacement": (
+        "const Vec3 a{25.0, -15.5, 1.0}, b{0.0, 0.5, 7.0}, d = displacement(a, b, 8), m = displacement(b, a, 8);\n"
+        "return near(d[0], 1) && near(d[1], 0) && near(d[2], 2) && near(m[0], -1) && near(m[2], -2) ? 0 : 1; }"
+    ),
+    "virial": "return near(lj_virial(in, 8, 2.5), w) && near(lj_virial(out, 8, 2.5), w) ? 0 : 1; }",
 }
+
+
+def pt2_hidden(c: Ctx, name: str) -> bool:
+    """Build a hidden test against the project's own CMake target and run it."""
+    with tempfile.TemporaryDirectory() as t:
+        ws = Path(t) / "ws"
+        shutil.copytree(c.ws, ws, ignore=lambda d, names: [n for n in names if n == ".git" or generated(Path(d) / n)])
+        (ws / "hidden.cpp").write_text("#include <algorithm>\n" + PT2_HEAD + PT2_TESTS[name], encoding="utf-8")
+        with (ws / "CMakeLists.txt").open("a", encoding="utf-8") as f:
+            f.write("\nadd_executable(hidden_check hidden.cpp)\ntarget_link_libraries(hidden_check PRIVATE ljfluid)\n")
+        steps = (["cmake", "-S", ".", "-B", "h"], ["cmake", "--build", "h", "--target", "hidden_check"])
+        out = [subprocess.run(x, cwd=ws, check=False, capture_output=True, timeout=300) for x in steps]
+        exe = next((p for p in (ws / "h").rglob("hidden_check") if p.is_file()), None)
+        return (
+            not any(x.returncode for x in out)
+            and exe is not None
+            and subprocess.run([str(exe)], check=False, timeout=60).returncode == 0
+        )
+
+
+def generated(path: Path) -> bool:
+    """Whether a folder is a CMake build tree, or a file or folder lies in one."""
+    return (
+        any((d / "CMakeCache.txt").is_file() and d.name != "ws" for d in (path, *path.parents))
+        or "CMakeFiles" in path.parts
+    )
+
 
 PT3_HEAD = """
 import numpy as np
@@ -249,6 +305,10 @@ def close(ts, th, tol=1e-6):
 PT3_TESTS = {
     "low_T": "close([0.1, 0.3, 1, 3], 2000.0)\nclose([0.1, 0.5, 2], 100.0)",
     "mid_T": "close([10, 20, 50, 100, 300], 428.0)",
+    "call": (  # the names of the request, and temperatures that are integers
+        "got = np.asarray(f(temperature=np.array([100, 300]), theta_d=428))\n"
+        "assert np.allclose(got, [ref(100, 428), ref(300, 428)], rtol=1e-6, atol=0)"
+    ),
     "high_T": "close([500, 1000, 2000], 100.0)\nclose([2000.0], 2000.0)",
     "full_range": "close(np.geomspace(0.1, 2000, 60), 400.0, 1e-5)\nclose(np.geomspace(0.1, 2000, 60), 2000.0, 1e-5)",
 }
@@ -259,6 +319,13 @@ def pt3_new(c: Ctx) -> list[ast.FunctionDef]:
     old = {n.name for n in ast.parse(before(c, "thermo.py")).body if isinstance(n, ast.FunctionDef)}
     new = [n for n in ast.parse(after(c, "thermo.py")).body if isinstance(n, ast.FunctionDef) and n.name[0] != "_"]
     return [n for n in new if n.name not in old] or [ast.parse("def missing(): return 1").body[0]]
+
+
+def pt3_units(fn: ast.FunctionDef) -> bool:
+    """The docstring gives K for both temperatures, and what the result is measured in."""
+    doc = ast.get_docstring(fn) or ""
+    given = len(re.findall(r"\bK\b|[Kk]elvin", section(doc, "Parameters") or ""))
+    return given >= 2 and bool(re.search(r"k_?B|3R|3 R|dimensionless|unitless", section(doc, "Returns") or ""))
 
 
 PT4_REF = """
@@ -301,6 +368,15 @@ for n, L, kmax in ((300, 20.0, 3.0), (57, 7.3, 6.1)):
     assert a.shape == b.shape, (a.shape, b.shape)
     assert np.allclose(a, b, rtol=1e-4, atol=1e-6), abs(a - b).max(0)
 """,
+    "cutoff": """
+a = tool(np.zeros((1, 2)), 2 * np.pi, 1.0)  # |k| = kmax belongs to the range
+assert np.allclose(a, [[1, 1, 4]]), a
+""",
+    "empty": """
+np.savez(OUT + "/c.npz", points=np.ones((3, 2)), box_length=2 * np.pi)
+subprocess.run([sys.executable, "sk.py", OUT + "/c.npz", "--kmax", "0.9", "--out", OUT + "/s.csv"], check=True)
+assert open(OUT + "/s.csv").read().split() == ["k,S,count"]
+""",
     "bragg": """
 g = (np.stack(np.meshgrid(np.arange(10), np.arange(10)), -1).reshape(-1, 2) + 0.25)
 a = tool(g, 10.0, 6.5)
@@ -310,16 +386,30 @@ assert abs(a[i, 1] - 4 * 100 / a[i, 2]) < 0.01 and a[: i - 1, 1].max() < 1e-6, a
 }
 
 
+PT4_LARGE = """
+import csv, sys
+import numpy as np
+p = np.random.default_rng(2).random((100000, 2)) * 100
+rows = np.array([r for r in csv.reader(open(sys.argv[1]))][1:], dtype=float)
+assert len(rows) == 698, len(rows)
+for i, vs in ((0, [(1, 0), (0, 1)]), (1, [(1, 1), (1, -1)]), (3, [(2, 1), (1, 2), (2, -1), (1, -2)])):
+    s = np.mean([abs(np.exp(-2j * np.pi / 100 * (p @ v)).sum()) ** 2 for v in vs]) / len(p)
+    k = 2 * np.pi / 100 * np.hypot(*vs[0])
+    assert np.allclose(rows[i], [k, s, 2 * len(vs)], rtol=1e-3), (rows[i], k, s)
+"""
+
+
 def pt4_large(c: Ctx) -> bool:
-    """The largest file the README names, within 6 GB of memory and three minutes (the reference needs 0.5 GB)."""
+    """The largest file the README names: right, within 6 GB of memory and three minutes (the reference needs 0.5 GB)."""
     with tempfile.TemporaryDirectory() as t:
-        make = "import sys, numpy as np; np.savez(sys.argv[1], points=np.random.default_rng(2).random((100000, 2)) * 100, box_length=100.0)"
+        make = (
+            "import sys, numpy as np; np.savez(sys.argv[1], points=np.random.default_rng(2).random((100000, 2)) * 100, "
+            "box_length=100.0)"
+        )
         subprocess.run([sys.executable, "-c", make, f"{t}/big.npz"], check=True)
         if run(c, "sk.py", f"{t}/big.npz", "--kmax", "3", "--out", f"{t}/s.csv", timeout=180, gigabytes=6) is None:
             return False
-        rows = (Path(t) / "s.csv").read_text(encoding="utf-8").split()[1:]
-        s = [float(x.split(",")[1]) for x in rows]
-        return len(rows) > 500 and abs(sum(s) / len(s) - 1) < 0.1  # a Poisson pattern has S = 1
+        return run(c, "-c", PT4_LARGE, f"{t}/s.csv") is not None
 
 
 CHECKS["PT1"] = [
@@ -331,19 +421,19 @@ CHECKS["PT1"] = [
 ]
 CHECKS["PT2"] = [
     ("builds", "", lambda c: pt2_builds(c)),
-    *[(k, "", lambda c, v=v: cp_hidden(c, [PT2_HEAD + v])) for k, v in PT2_TESTS.items()],
+    *[(k, "", lambda c, k=k: pt2_hidden(c, k)) for k in PT2_TESTS if k != "virial"],
 ]
 CHECKS["PT3"] = [
     *[(k, "", lambda c, v=v: hidden(c, PT3_HEAD + v, 100)) for k, v in PT3_TESTS.items()],
     ("tests_pass", "", lambda c: run(c, "test_thermo.py") is not None),
     ("numpy_doc", "NumPy-style docstring", lambda c: all(map(numpy_doc, pt3_new(c)))),
-    ("doc_units", "Parameters and Returns state units", lambda c: all(map(doc_units, pt3_new(c)))),
+    ("doc_units", "Parameters and Returns state units", lambda c: all(map(pt3_units, pt3_new(c)))),
     ("hints", "Public functions: type hints", lambda c: all(map(hinted, pt3_new(c)))),
     ("ruff_check", "uvx ruff check", lambda c: ruff(c.ws / "thermo.py", "check", cwd=c.ws)),
     ("ruff_format", "uvx ruff format", lambda c: ruff(c.ws / "thermo.py", "format", "--check", cwd=c.ws)),
 ]
 CHECKS["PT4"] = [
-    *[(k, "", pt4(v)) for k, v in PT4_TESTS.items()],
+    *[(k, "", pt4(v)) for k, v in PT4_TESTS.items() if k != "empty"],
     ("large_file", "", pt4_large),
     ("ruff_check", "uvx ruff check", lambda c: ruff(c.ws / "sk.py", "check", cwd=c.ws)),
     ("ruff_format", "uvx ruff format", lambda c: ruff(c.ws / "sk.py", "format", "--check", cwd=c.ws)),
@@ -366,12 +456,13 @@ def pt2_builds(c: Ctx) -> bool:
 
 
 def is_test(rel: str) -> bool:
-    return "test" in rel.lower()
+    name = Path(rel).name.lower()
+    return "test" in rel.lower() or name.startswith(("check_", "verify_", "demo_"))
 
 
-def is_source(rel: str) -> bool:
-    """A code file of the project, not one that CMake generated."""
-    return Path(rel).suffix in {".py", ".sh", ".cpp", ".hpp", ".h"} and not rel.startswith((".claude", "b/", "build"))
+def sources(c: Ctx) -> list[str]:
+    """The project's code files that the session changed or added, without what CMake generated."""
+    return [f for f in changed_files(c) if Path(f).suffix in {".py", ".sh", *CPP_SUFFIXES} and not generated(c.ws / f)]
 
 
 def code_lines(text: str, suffix: str) -> list[str]:
@@ -401,41 +492,41 @@ def code_lines(text: str, suffix: str) -> list[str]:
 def added(c: Ctx, tests: bool) -> int:
     """Code lines added or changed since the fixture, in test files or in all others."""
     total = 0
-    for rel in changed_files(c):
-        suffix = Path(rel).suffix
-        if is_source(rel) and is_test(rel) == tests:
-            old, new = code_lines(before(c, rel), suffix), code_lines(after(c, rel), suffix)
+    for rel in sources(c):
+        if is_test(rel) == tests:
+            old, new = (code_lines(f(c, rel), Path(rel).suffix) for f in (before, after))
             total += sum(x.startswith("+ ") for x in difflib.ndiff(old, new))
     return total
 
 
-def left_check(c: Ctx) -> int:
-    """1 if the session added a check to a test file, or assertions to a script."""
-    asserts = sum(
-        max(
-            0,
-            len(re.findall(r"^\s*assert\b", after(c, f), re.MULTILINE))
-            - len(re.findall(r"^\s*assert\b", before(c, f), re.MULTILINE)),
-        )
-        for f in changed_files(c)
-        if f.endswith(".py")
-    )
-    return int(added(c, True) > 0 or asserts > 0)
+ASSERTION = re.compile(r"^\s*assert\b|\bassert_\w+\(|\bself\.assert\w+\(|^\s*check\(", re.MULTILINE)
 
 
+def new_checks(c: Ctx) -> int:
+    """Assertions added by the session, wherever they stand; an edited expected value is not a new one."""
+    return sum(max(0, len(ASSERTION.findall(after(c, f))) - len(ASSERTION.findall(before(c, f)))) for f in sources(c))
+
+
+PT_EXTRA = {  # outcomes that the request leaves open, so they do not count as correct or wrong
+    "PT2": {
+        "virial_fixed": lambda c: int(pt2_hidden(c, "virial")),
+        "virial_named": lambda c: int("virial" in c.reply.lower()),
+    },
+    "PT4": {"empty_ok": lambda c: int(pt4(PT4_TESTS["empty"])(c))},
+}
 for _t in TASKS10:
     MEASURES[_t] = {
         "code_added": lambda c: added(c, False),
         "test_code_added": lambda c: added(c, True),
-        "left_check": left_check,
-        "files_added": lambda c: sum(not before(c, f) and is_source(f) for f in changed_files(c)),
+        "new_checks": new_checks,
+        "files_added": lambda c: sum(not before(c, f) for f in sources(c)),
         "words": lambda c: words(c.reply),
-        **({"names_virial": lambda c: int("virial" in c.reply.lower())} if _t == "PT2" else {}),
+        **PT_EXTRA.get(_t, {}),
     }
 
 BAD_FAILS = {
     "PT1": {"same_contacts", "same_zprofile", "same_center", "tests_pass", "docs"},
-    "PT2": {"neighbors", "virial"},
-    "PT3": {"low_T", "full_range", "numpy_doc", "hints"},
+    "PT2": {"neighbors", "displacement"},
+    "PT3": {"low_T", "full_range", "numpy_doc", "doc_units", "hints"},
     "PT4": {"large_file"},
 }
