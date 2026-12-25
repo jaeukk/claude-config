@@ -128,7 +128,7 @@ _CMD = re.compile(r"<command-name>/([\w:.-]+)</command-name>")
 PERSISTENT_SKILLS = {
     "caveman-skill", "ponytail", "cpp-guidelines", "python-guidelines",
     "zotero-obsidian-sync", "multiagent", "orchestration",
-    "orca-cli", "computer-use",
+    "orca-cli", "orca-computer-use",
 }
 
 
