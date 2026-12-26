@@ -103,6 +103,10 @@ three times. The user manual is `_WORKSPACE/30_Reports/Session_Tracking_Manual.h
   rename its own session: in an interactive session whose work maps to a task and whose name does
   not follow this form, suggest the name once, as a `/rename <name>` line the user can paste. agy
   has no names: start its first prompt with `[<task-ID>]`.
+- **Starting or resuming a task's session from a shell** (added 2026-12-25): `ct <task-ID> [focus words]`
+  finds the task line, opens the folder that owns it and names the session by this rule; `ct -r <task-ID>`
+  resumes it; `-p agent|vault|<project>|<label>` chooses the project item (`ct -h`). A daily-note copy's ID
+  leads to the task it copies, and the session is named after that task.
 - **Write nothing into a task line for session tracking.** The vault's task tracking finds a task
   by the block ID at the end of its line and copies the task text into daily-note mirrors, so a
   changed line can orphan them. Next steps stay where they already go: `# Next Steps` in the

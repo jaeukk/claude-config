@@ -272,11 +272,20 @@ sync2E() {
     echo "-- Purging dated backups older than $retention_days days --"
     find "$backup_root" -mindepth 1 -maxdepth 1 -type d -name '????-??-??' \
         -mtime "+$retention_days" -exec rm -rf -- {} +
+    # The date shown as "days since the last backup" in the vault's daily note.
+    python3 "${HOME}/.claude/scripts/upkeep_stamp.py" backup >/dev/null \
+        || echo "The backup itself is complete; only its date was not recorded." >&2
     echo "Done."
 }
 
 usage() {
     python3 "${HOME}/.claude/scripts/usage-watch.py" "$@"
+}
+
+# ct <task-id> [focus words]: start the Claude session of a vault task in its folder,
+# named project_task-id[_focus]. ct -r <task-id>: resume it. ct -h: the details.
+ct() {
+    python3 "${HOME}/.claude/scripts/task_session.py" "$@"
 }
 
 canvas() {

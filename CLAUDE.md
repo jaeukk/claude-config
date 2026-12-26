@@ -16,6 +16,13 @@ For code and scripts, not for notes or prose. (Adapted from ponytail, MIT.)
 - A shortcut with a known limit gets a comment: `shortcut: <limit>, <when to change it>`.
 - End the reply with one or two lines: what you left out or did not check.
 
+# Replies: account for what was asked
+
+For every reply, not only code. (Added 2026-12-25: I had asked "did you…?" 110 times and "where is the plot/report?" 50 times.)
+
+- A request with more than one part ends with one line per part: done, skipped or failed, with the reason when it is not done.
+- A file made or changed for me to open (figure, report, slides, note, document) is named by its full absolute path, each time it changes.
+
 # "audit N rounds"
 
 When I type "audit N rounds", with or without a target, Codex reviews and you fix, for at most N rounds. The target is what I name, or else

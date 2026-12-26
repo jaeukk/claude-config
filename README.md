@@ -110,6 +110,17 @@ hardcoding a Windows user folder, so they stay portable across machines.
 - **`hooks/statusline.py`** renders the status line: model, live context-token usage (parsed from
   the session transcript), and session cost.
 
+## Task sessions and upkeep dates
+
+- **`ct <task-id> [focus words]`** (`scripts/task_session.py`, a function in
+  `shell/bash_aliases.sh`) starts the Claude session of a vault task. It finds the checkbox line
+  that ends with `^<task-id>`, opens the folder that owns it (the code project, otherwise the
+  vault; `-p agent|vault|<project>|<label>` chooses another) and names the session
+  `project_task-id[_focus]`. `ct -r <task-id>` resumes it; `ct -h` has the details.
+- **`scripts/upkeep_stamp.py hangang_touch|backup`** records when the Hangang scratch keep-alive
+  and `sync2E` last succeeded, in the vault's `60_Logs/06_Machine/upkeep.json`. Both call it
+  themselves; the file holds dates only, so a reader computes the day counts when it is opened.
+
 ## Setting up on a new machine
 
 ```bash
