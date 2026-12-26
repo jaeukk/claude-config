@@ -147,11 +147,12 @@ algorithm before the constant factor:
 ## 8. Lint, format, type-check
 
 - **ruff is the single style tool** (replaces black/isort/flake8). After touching
-  Python files: `uvx ruff format <files>`, then `uvx ruff check --fix <files>`,
-  then `uvx ruff check <files>`. (`uvx` runs ruff without installing it; ruff is
-  not on PATH here, and `uv run ruff` fails outside a project that declares it.
-  Use the project's own ruff where it has one.) If a warning survives two passes,
-  surface it instead of looping.
+  Python files: `ruff format <files>`, then `ruff check --fix <files>`, then
+  `ruff check <files>`. (ruff is installed with `uv tool install ruff`. Where it is
+  not on PATH, put `uvx` in front: that runs it without installing it, but needs a
+  writable uv cache, which a Codex sandbox does not have. `uv run ruff` fails
+  outside a project that declares it. Use the project's own ruff where it has one.)
+  If a warning survives two passes, surface it instead of looping.
 - Only lint code you touched — not vendored or generated files.
 - Type-check with pyright/mypy when the project already does; don't bolt it onto
   a quick analysis script.
