@@ -8,6 +8,7 @@ description: >-
   volume/page/date cells in existing rows, preserves the template, saves, and
   reports every change in Korean. Run around the end of each month.
 tools: Read, Write, Edit, Bash, Glob, Grep, WebFetch, WebSearch, Skill
+# multiagent-backend: claude-fast
 model: claude-haiku-5-5
 ---
 

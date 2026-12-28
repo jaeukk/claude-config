@@ -2,7 +2,8 @@
 name: session-finder
 description: Finds where a piece of work lives - the vault task, its folder, and the Claude, Codex or agy sessions that worked on it - from a few words, and returns the command to resume. Read-only; searches the task files and each tool's own small index, never the full transcripts. Use when the user asks "where did I work on X", "which session was X", "find the task/session/folder for X", or wants to resume work whose session they cannot locate.
 tools: Bash, Read, Grep, Glob
-model: haiku
+# multiagent-backend: claude-fast
+model: claude-haiku-5-5
 effort: low
 ---
 

@@ -6,6 +6,11 @@
 ## [Unreleased]
 
 ### Added
+- `policy/model.py` resolves a backend or native agy tier from `backends.yaml`.
+  The skills, account wrapper and team book driver follow the selected tier.
+  Run `python3 scripts/sync-agent-models.py agents` in the configuration clone
+  after a policy change. A global deployment verifies the committed agent models
+  and refreshes the managed vault headers and Windows fallback.
 - `purge-tasks`: lists, and with `--delete` removes, finished task folders (`complete`, `failed`,
   `cancelled`) that have been idle for `--older-than` days (default 60). A folder is kept unless
   its JSON contract proves a terminal status under the folder's own `task_id`; a leased task, the

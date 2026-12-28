@@ -51,7 +51,19 @@ class DriverTest(unittest.TestCase):
         self.assertEqual(outside[outside.index("--add-dir") + 1], str(self.tmp / "elsewhere"))
         self.assertNotIn("Bash", outside)  # the shell grant is a named allowlist, never bare
         self.assertIn("Bash(pdftoppm:*)", outside)
-        self.assertIn("BUILDER_ID: claude-sonnet-5-6", outside[outside.index("-p") + 1])
+        policy = json.loads((ROOT / "policy/backends.yaml").read_text(encoding="utf-8"))
+        model = policy["backends"]["claude-mid-team"]["model"]
+        self.assertEqual(outside[outside.index("--model") + 1], model)
+        self.assertIn(f"BUILDER_ID: {model}", outside[outside.index("-p") + 1])
+
+    def test_job_can_select_a_team_tier_but_never_a_private_or_unmapped_model(self) -> None:
+        policy = json.loads((ROOT / "policy/backends.yaml").read_text(encoding="utf-8"))
+        job = {"book_root": "books/B", "backend": "claude-core-team"}
+        driver = MODULE.Driver(self.task_dir, job, timeout_min=1, dry_run=True)
+        self.assertEqual(driver.model, policy["backends"][job["backend"]]["model"])
+        for bad in (dict(job, backend="claude-ceiling"), dict(job, model="old-pin")):
+            with self.assertRaises(ValueError):
+                MODULE.Driver(self.task_dir, bad, timeout_min=1, dry_run=True)
 
     def test_unanswered_questions_are_filed_after_the_build(self) -> None:
         driver = self.driver("books/B")

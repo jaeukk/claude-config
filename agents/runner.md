@@ -1,8 +1,9 @@
 ---
 name: runner
-description: Cheap reader (Haiku 5.5, read-only). In a session on Fable, use it instead of reading a long log or output file whole (tested on 135 kB) when you need only a small answer from it - which entries, which runs, what value; the text stays out of your context, and the test cost about half of a full read. If one `grep` answers the question, do that yourself. Say what counts and what does not, and ask for line numbers. Not for short commands, small files or listings, not in sessions on Opus (no benefit measured) or a cheaper model, and never for judgment or code changes.
+description: Cheap reader (fast tier, read-only). In a ceiling-tier session, use it instead of reading a long log or output file whole (tested on 135 kB) when you need only a small answer from it - which entries, which runs, what value; the text stays out of your context, and the test cost about half of a full read. If one `grep` answers the question, do that yourself. Say what counts and what does not, and ask for line numbers. Not for short commands, small files or listings, not in sessions below the ceiling tier (no benefit measured), and never for judgment or code changes.
 tools: Bash, Read, Grep, Glob
-model: haiku
+# multiagent-backend: claude-fast
+model: claude-haiku-5-5
 effort: low
 ---
 

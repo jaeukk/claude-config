@@ -107,21 +107,24 @@ nothing to fix (no findings, or every one deferred or rejected) ends there: disp
 
 ## Tiers and bindings
 
-Backends are named `<family>-<tier>`. A tier is a routing role, not an effort level.
+Use the backend names below. Resolve each name at dispatch from `policy/backends.yaml`.
+`policy/bindings.yaml` selects the candidates and effort for engine roles. A tier and an
+effort level are separate choices.
 
-| Tier | Role | Claude | Codex | Native agy model | Team backend |
+| Tier | Engine role | Claude | Codex | Native agy | Team backend |
 |---|---|---|---|---|---|
-| ceiling | critic | Fable 5.2, high | Astra, medium | `gemini-4-carbon-high` | — |
-| frontier | conductor | Opus 5.6, high (session assertion) | Astra, medium | `gemini-4-neon-high` | — |
-| core | implementer | Opus 5.6, high | GPT-6.2 Sol, high | `gemini-4-neon-high` | `claude-core-team` |
-| mid | verifier | Sonnet 5.6, medium | GPT-6.1 Terra, medium | `gemini-helium-medium` | `claude-mid-team` |
-| fast | bulk_worker, runner | Haiku 5.5, low | GPT-6 Luna, low | `gemini-helium-low` | `claude-fast-team` |
+| ceiling | critic | `claude-ceiling` | `codex-ceiling` | `agy-ceiling` | — |
+| frontier | conductor | `claude-frontier` | `codex-frontier` | `agy-frontier` | — |
+| core | implementer | `claude-core` | `codex-core` | `agy-core` | `claude-core-team` |
+| mid | verifier | `claude-mid` | `codex-mid` | `agy-mid` | `claude-mid-team` |
+| fast | bulk_worker, runner | `claude-fast` | `codex-fast` | `agy-fast` | `claude-fast-team` |
 
-Native agy workflows read the exact IDs from `native_tiers.agy.models` in
-`multiagent/policy/backends.yaml`. Select the frontier model when starting an agy conductor
-and pass the assigned model ID to `invoke_subagent` for a child. All five assignments share the
-Gemini family for reviewer independence. The policy engine dispatches through its registered
-Claude Code and Codex adapters.
+For a native launch, run `python3 ~/.claude/multiagent/policy/model.py <backend>` on WSL.
+In Windows PowerShell run `python $HOME/.multiagent/policy/model.py <backend>`. Use the returned ID and
+stop on lookup failure. The engine already resolves its own bindings. A conductor runs
+on its session's model. For agy the resolver reads `native_tiers.agy.models`, and the
+caller supplies the assigned ID to `invoke_subagent`. All agy tiers share the Gemini
+family for reviewer independence.
 
 - `implementer`: `claude-core-team`, `claude-core`, `codex-core`, all at high effort (the
   validator enforces it). A native spawn skips account-bound candidates, so it gets `claude-core`.
@@ -131,7 +134,7 @@ Claude Code and Codex adapters.
   per-item summaries a schema can check). Its output is the deliverable; a shard that needs
   judgment is `implementer` work, however many shards there are. Order: `claude-fast-team`,
   `codex-fast`, `claude-fast`, so exhausted team quota goes to Codex before private; the validator
-  requires both families. At volume, run the shards as native `model: "haiku"` subagents in a
+  requires both families. At volume, run the shards as native fast-tier subagents in a
   session started with `claude-team` ("Fan-outs" under Accounts); one `dispatch-worker` call per
   shard is for single recorded jobs.
 - `runner`: information for the conductor (a search, a command result, metadata), not a
@@ -144,22 +147,26 @@ candidate without a health check, and a failed worker is reported, not retried o
 The one exception is the team-quota route under "Accounts": a rate-limited team run falls back
 once, never in write mode. During a Codex outage, pass `--required-family claude`.
 
-`dispatch-worker` transmits effort on every CLI path. A native Claude spawn takes model and effort from its agent frontmatter,
-not from the binding; the hook checks only that a compatible binding exists. Keep the frontmatter
-in sync, and never report the resolved backend as the model that ran unless the frontmatter says
-so. The table names model families; the exact IDs each backend runs are pinned in
-`policy/backends.yaml` (Codex today: `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`,
-`gpt-6-luna`), and a conductor's own model is whatever its session runs. Moving a tier to a newer
-model is a routing decision with recorded evidence (`_shared/capability-profile.md`), not something
-to infer from a vendor catalog.
+`dispatch-worker` transmits effort on every CLI path. A native Claude worker uses the
+session's login and its agent definition. For a named agent with a `# multiagent-backend:`
+header, omit invocation overrides. Global deployment generates its `model` field from
+that backend. Leave its effort in the definition. If the field is stale, refresh it before
+launch. Only report a model as executed when the launch or runtime identifies it.
 
-**Native spawns: choose the type and model by tier.** A `general-purpose` subagent with no
-`model` runs at the session's model on the session's login: private, unless the session was
-started with `claude-team` (see "Fan-outs" under Accounts). For a broad search use `Explore` (no
-edit tools), which runs at the session's model (Opus in a Fable session), not Haiku; for a small
-answer out of a long file in a Fable session use `runner` (Haiku, read-only). Pass `model: "haiku"`
-for mechanical shards and `model: "sonnet"` for routine production; keep the session's model only
-for judgment-heavy work. On Codex, set `model` and `reasoning_effort` on `spawn_agent` (with `fork_turns: "none"`).
+**Native spawns.** Use `runner` for mechanical lookups and a broader read-only search
+agent for exploration. Use the mapped fast tier for mechanical shards, mid for routine
+production, and core or higher for judgment. Claude's built-in Agent tool accepts model
+aliases on invocation. For an exact ID, use a managed agent or a CLI launch with that ID.
+On Codex, pass the resolved ID and requested `reasoning_effort` to `spawn_agent` with
+`fork_turns: "none"`. Omit overrides when intentionally inheriting a session.
+
+**Refreshing tiers.** Change the model IDs in `multiagent/policy/backends.yaml` in a
+configuration clone. Record the evidence in `_shared/capability-profile.md`. Run
+`python3 scripts/sync-agent-models.py agents` from the clone before committing the
+generated Claude headers with the policy. After fast-forwarding the installation, run
+`scripts/deploy-multiagent.sh global` to refresh the vault headers and Windows fallback.
+Start fresh sessions to reload native agent definitions. Only the marked model lines are
+generated. Older receipts keep the original IDs.
 
 ## Accounts
 
@@ -198,11 +205,12 @@ fixed per process:
   mid-session, say so and offer the relaunch, or move a few jobs with `produce`. A team session
   passes `CLAUDE_CONFIG_DIR=~/.claude-team` to every shell command, so a private call from it
   must set it explicitly, e.g. a Fable consult:
-  `CLAUDE_CONFIG_DIR="$HOME/.claude" claude --model claude-fable-5-2 --tools Read,Grep,Glob -p`.
-  Nothing enforces the no-Fable rule on team, so never spawn `fable` from a team session; use
-  the route above. Unattended pipelines launch producers with
-  `CLAUDE_CONFIG_DIR="$HOME/.claude-team"` and no private fallback, as the vault's night runner
-  does.
+  `id=$(python3 ~/.claude/multiagent/policy/model.py claude-ceiling) && CLAUDE_CONFIG_DIR="$HOME/.claude" claude --model "$id" --tools Read,Grep,Glob -p`.
+  Never spawn a ceiling-tier or Fable agent natively in a team session. Native calls
+  bill the active login and do not enforce this restriction. Use the separate private
+  CLI launch above for an authorized consultation. Unattended pipelines follow their
+  own admission rules. The vault night runner allows private fallback only after
+  checking private quota and never runs Fable.
 - **Cost records.** Every `worker_attempt` event carries account, model, outcome, and what the CLI
   reported (Claude `usage` and `total_cost_usd`, Codex `tokens_used`). `python3 $E cost-report
   [--tasks-root <dir>]... [--since <date>]` sums them by account and model; `uncosted` counts

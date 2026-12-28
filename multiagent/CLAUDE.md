@@ -36,6 +36,11 @@ fast-forward `~/.claude` to that commit (`git merge --ff-only`) and run
 `scripts/deploy-multiagent.sh global`, which copies the policy and the skill to `~/.multiagent`
 for Windows-side hosts. Never edit a deployed copy.
 
+For a tier change, edit `multiagent/policy/backends.yaml` and run
+`python3 scripts/sync-agent-models.py agents` at the root of the configuration clone.
+Commit the generated headers with the policy. Global deployment checks these headers
+and refreshes the managed vault agents. Start fresh sessions to reload the definitions.
+
 ## Where things go
 
 General lessons about running this system go to `_shared/learnings.md`; project-specific ones to

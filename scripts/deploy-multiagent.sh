@@ -3,7 +3,9 @@
 #
 #   deploy-multiagent.sh global
 #       Refresh the global fallback home (~/.multiagent on this machine):
-#       policy/ + skills/multiagent, plus a provenance stamp.
+#       policy/ + skills/multiagent, plus a provenance stamp. A live global
+#       deploy verifies the committed headers and refreshes native vault agents.
+#       Supplying a separate destination stages the fallback only.
 #       Codex does not read this skill copy: since 2026-09-29 ~/.codex/skills/multiagent
 #       links to the canonical ~/.claude/skills/multiagent, so skill edits reach Codex
 #       without a deploy. The policy/ fallback here is still what a deploy refreshes.
@@ -22,8 +24,11 @@ SRC="$CLAUDE_DIR/multiagent"
 
 SOURCE_COMMIT=$(git -C "$CLAUDE_DIR" rev-parse HEAD) ||
   { echo "ERROR: $CLAUDE_DIR is not a Git worktree" >&2; exit 1; }
-SOURCE_STATUS=$(git -C "$CLAUDE_DIR" status --porcelain --untracked-files=all -- \
-  multiagent skills/multiagent scripts/deploy-multiagent.sh)
+sources=(multiagent skills/multiagent scripts/deploy-multiagent.sh scripts/sync-agent-models.py)
+if [[ "${1:-}" == global && -z "${2:-}" ]]; then
+  sources+=(agents)
+fi
+SOURCE_STATUS=$(git -C "$CLAUDE_DIR" status --porcelain --untracked-files=all -- "${sources[@]}")
 if [[ -n "$SOURCE_STATUS" && "${MULTIAGENT_ALLOW_DIRTY:-0}" != 1 ]]; then
   echo "ERROR: deployment sources are dirty; commit/stash them or set MULTIAGENT_ALLOW_DIRTY=1" >&2
   exit 1
@@ -48,6 +53,21 @@ MODE="${1:-}"
 case "$MODE" in
   global)
     DST="${2:-$HOME/.multiagent}"
+    # Staging to another folder must not touch either live agent tree.
+    if [[ -z "${2:-}" ]]; then
+      sync_agents="$CLAUDE_DIR/scripts/sync-agent-models.py"
+      if ! python3 "$sync_agents" --check "$CLAUDE_DIR/agents"; then
+        echo "Run 'python3 scripts/sync-agent-models.py agents' in the configuration clone and publish the generated headers with the policy." >&2
+        exit 1
+      fi
+      if vault=$(python3 "$CLAUDE_DIR/skills/research-note/scripts/find_root.py" --vault); then
+        if [[ -d "$vault/.claude/agents" ]]; then
+          python3 "$sync_agents" "$vault/.claude/agents"
+        fi
+      else
+        echo "No unique vault found. Skipping native vault agent sync." >&2
+      fi
+    fi
     mkdir -p "$DST/skills"
     rm -rf "$DST/policy" "$DST/skills/multiagent" "$DST/skills/orchestration"  # last: pre-rename copy
     cp -r "$SRC/policy" "$DST/policy"

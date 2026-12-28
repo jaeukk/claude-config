@@ -1,6 +1,7 @@
 ---
 name: deep-reasoner
-description: Deep-reasoning specialist (Opus 5.6, max effort) for the hardest judgment calls — architecture/design decisions, root-cause analysis of stubborn bugs, tricky algorithms and math derivations. Returns analysis, decisions, and concrete step-by-step instructions for an executor; does NOT mass-implement code itself. Use when a problem needs sustained hard thinking, not typing.
+description: Deep-reasoning specialist (frontier tier, max effort) for the hardest judgment calls — architecture/design decisions, root-cause analysis of stubborn bugs, tricky algorithms and math derivations. Returns analysis, decisions, and concrete step-by-step instructions for an executor; does NOT mass-implement code itself. Use when a problem needs sustained hard thinking, not typing.
+# multiagent-backend: claude-frontier
 model: claude-opus-5-6
 effort: max
 ---

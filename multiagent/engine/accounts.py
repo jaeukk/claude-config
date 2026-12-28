@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 import time
@@ -43,7 +44,7 @@ STALE_TTL_SECONDS = 300.0
 PROBE_BACKOFF_SECONDS = (300.0, 600.0, 900.0)
 #: Worker tier when the caller names no model. The team login must never use Fable (the owner's
 #: rule), and a model saved in its settings could be Fable, so a team launch always names one.
-DEFAULT_MODEL = "opus"
+DEFAULT_BACKEND = "claude-core"
 #: Flags that make a run non-replayable: it continues state or can act on the world.
 NO_REPLAY_FLAGS = {
     "--resume", "-r", "--continue", "-c", "--permission-mode",
@@ -553,7 +554,11 @@ def main(argv: list[str] | None = None) -> int:
     want_envelope = "--json" in args
     args = [a for a in args if a != "--json"]
     args, model = _split_flag(args, "--model")
-    model = model or DEFAULT_MODEL
+    explicit_model = model
+    resolve = runpy.run_path(str(Path(__file__).resolve().parents[1] / "policy/model.py"))["resolve"]
+    if not model:
+        backend = DEFAULT_BACKEND if account_opt == "private" else DEFAULT_BACKEND + "-team"
+        model = resolve(backend)
     args, requested_format = _split_flag(args, "--output-format")
     cutoff = float(cutoff_opt) if cutoff_opt else None
     forced = account_opt if account_opt in {"team", "private"} else None
@@ -566,6 +571,11 @@ def main(argv: list[str] | None = None) -> int:
         availability = probe(TEAM_DIR, model=model, max_percent=cutoff)
         choice = "team" if availability.available else "private"
         reason = f"{availability.state}: {availability.reason}"
+    if choice == "private" and not explicit_model and forced != "private":
+        model = resolve(DEFAULT_BACKEND)
+    if choice == "team" and "fable" in model.lower():
+        print("Fable is forbidden on the team account. Use --account private for an authorized run.", file=sys.stderr)
+        return 2
     config_dirs = {"team": TEAM_DIR, "private": PRIVATE_DIR}
 
     headless = bool({"-p", "--print"} & set(args))
@@ -583,6 +593,9 @@ def main(argv: list[str] | None = None) -> int:
         and forced is None and replay_allowed(args)
     ):
         note_run_rate_limited(TEAM_DIR)
+        if not explicit_model:
+            model = resolve(DEFAULT_BACKEND)
+            command = [*command[:2], model, *command[3:]]
         attempt = run_supervised(command, PRIVATE_DIR, "private", model)
         _emit({"attempt": 2, "reason": "fallback after team rate limit", **attempt.as_event()})
     if want_envelope or requested_format == "json":

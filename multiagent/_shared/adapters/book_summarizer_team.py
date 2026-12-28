@@ -43,6 +43,7 @@ import json
 import os
 import pathlib
 import re
+import runpy
 import subprocess
 import sys
 import threading
@@ -93,7 +94,13 @@ class Driver:
         contract = json.loads((task_dir / "task.yaml").read_text(encoding="utf-8"))
         self.vault = pathlib.Path(contract["target_repo"]).expanduser().resolve()
         self.job = job
-        self.model = job.get("model", "claude-sonnet-5-6")
+        backend = job.get("backend", "claude-mid-team")
+        if backend not in ("claude-fast-team", "claude-mid-team", "claude-core-team"):
+            raise ValueError("book jobs require a registered Claude team backend")
+        resolve = runpy.run_path(str(ROOT / "policy/model.py"))["resolve"]
+        self.model = resolve(backend)
+        if "model" in job and job["model"] != self.model:
+            raise ValueError(f"legacy model conflicts with {backend}. Remove model and set the job backend")
         root = pathlib.Path(job["book_root"])
         self.book_root = root if root.is_absolute() else self.vault / root
         self.timeout = timeout_min * 60
@@ -151,7 +158,7 @@ class Driver:
         return f"{self.brief}\n\n---\n# Per-chapter fields\n" + "\n".join(f"- {f}" for f in fields) + "\n"
 
     def command(self, chapter: dict) -> list[str]:
-        """The headless launch: the vault's agent, the job's model, a named tool allowlist, no MCP."""
+        """The headless launch: the vault's agent, the mapped team model, a named tool allowlist, no MCP."""
         argv = ["claude", "--model", self.model, "--agent", "book-summarizer", "-p", self.prompt(chapter),
                 "--output-format", "json", "--permission-mode", "acceptEdits",
                 "--allowedTools", *SHELL_ALLOW, "Read", "Write", "Edit", "Glob", "Grep",

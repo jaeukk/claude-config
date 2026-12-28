@@ -13,6 +13,7 @@ description: >-
   paper to the CV, or refresh references.bib from Zotero. Conservative: never
   deletes entries and never touches non-publication CV sections.
 tools: Read, Write, Edit, Bash, Glob, Grep
+# multiagent-backend: claude-fast
 model: claude-haiku-5-5
 ---
 
