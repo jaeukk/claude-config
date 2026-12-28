@@ -149,9 +149,10 @@ once, never in write mode. During a Codex outage, pass `--required-family claude
 
 `dispatch-worker` transmits effort on every CLI path. A native Claude worker uses the
 session's login and its agent definition. For a named agent with a `# multiagent-backend:`
-header, omit invocation overrides. Global deployment generates its `model` field from
-that backend. Leave its effort in the definition. If the field is stale, refresh it before
-launch. Only report a model as executed when the launch or runtime identifies it.
+header, omit invocation overrides. The sync script generates its `model` field from
+the marked backend. A global deployment checks the configuration headers and regenerates
+the vault headers. Leave effort in the definition. Refresh stale fields before launch.
+Only report a model as executed when the launch or runtime identifies it.
 
 **Native spawns.** Use `runner` for mechanical lookups and a broader read-only search
 agent for exploration. Use the mapped fast tier for mechanical shards, mid for routine
