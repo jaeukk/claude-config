@@ -3,8 +3,8 @@
 Two consumers share this module: ``policy_engine.dispatch_worker`` (System B) and the
 ``claude-worker`` command (manual use). It probes the team account's quota, launches one
 headless ``claude -p`` run under a chosen ``CLAUDE_CONFIG_DIR``, classifies the outcome,
-and allows exactly one private retry after a positively classified rate-limit failure of
-a read-only run. Private is never restricted; team is only ever the first try.
+and allows exactly one retry after a positively classified rate-limit failure of a read-only
+run (``claude-worker``: on private; the engine: on the role's next candidate). Private is never restricted; team is only ever the first try.
 
 Runs as a script for the CLI and imports cleanly for the engine (no side effects at
 import time, no network in pure functions).
@@ -41,8 +41,8 @@ STALE_TTL_SECONDS = 300.0
 #: value: 0), so the floor is local. Without suppression every dispatch re-probes a
 #: failing endpoint.
 PROBE_BACKOFF_SECONDS = (300.0, 600.0, 900.0)
-#: Worker tier when the caller names no model. The shared settings.json defaults to Fable,
-#: which the team plan cannot use, so a team launch must always carry an explicit model.
+#: Worker tier when the caller names no model. The team login must never use Fable (the owner's
+#: rule), and a model saved in its settings could be Fable, so a team launch always names one.
 DEFAULT_MODEL = "opus"
 #: Flags that make a run non-replayable: it continues state or can act on the world.
 NO_REPLAY_FLAGS = {

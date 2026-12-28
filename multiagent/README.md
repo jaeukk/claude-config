@@ -12,6 +12,7 @@ Claude Code를 오케스트레이터로 두고 Claude·Codex를 워커로 호출
 
 - **Orchestrator = Claude Code 세션** (이 폴더 안에서 실행 시 `CLAUDE.md` 자동 적용)
 - **Workers** = 외부 모델 호출. 모두 승인 게이트 통과 필요.
+  (Retired System A; `claude-main` was removed on 2026-12-25. Current roles: `policy/{roles,bindings,backends}.yaml`.)
   - `claude-main` — [strategist] 기획·설계·아키텍처·전략·디자인 방향·문체 글쓰기
   - `codex-main` — [engineer·computer-use] 대규모 구현·테스트·로컬 검증·브라우저 자동화·이미지 생성
   - `codex-critic` — [reviewer] 산출물 리뷰·비평 (Codex의 주된 역할)
@@ -22,19 +23,19 @@ Claude Code를 오케스트레이터로 두고 Claude·Codex를 워커로 호출
 ## Accounts — team first, private fallback (2026-09-16)
 
 Two Claude logins: private (`~/.claude`, Max, Fable; the conductor, unrestricted) and team
-(`~/.claude-team`, KAIST, no Fable). A Claude backend may carry `account` (`private`|`team`) and
-`config_dir`. A team backend leads wherever nothing argues against it: `claude-core-team`
+(`~/.claude-team`, KAIST; never Fable, by the owner's rule). A Claude backend may carry
+`account` (`private`|`team`) and `config_dir`. A team backend leads wherever nothing argues against it: `claude-core-team`
 heads `implementer` (a native spawn skips account-bound backends and gets `claude-core`),
 `claude-fast-team` heads `bulk_worker` (then `codex-fast`, then private `claude-fast`), and `claude-mid-team` precedes `claude-mid` in
-`verifier`. `runner` keeps `codex-fast` first (a Claude CLI runner cannot run commands; a 2026-07-31
-benchmark against Haiku 4.5 also showed equal accuracy at 26x fewer tokens, not re-measured
-against Haiku 5.5); team is its Claude-side second choice.
+`verifier`. `runner` keeps `codex-fast` first because a dispatched Claude runner cannot run commands
+(design-basis D19); team is its Claude-side second choice.
 `critic` (claude-ceiling, Fable) stays private: the team login must never use Fable (the owner's rule, restated 2026-11-15). Nothing enforces it: a native `model: "fable"` spawn in a team session ran on 2026-11-15.
 `dispatch-worker` probes the team quota once per dispatch (`engine/accounts.py`, usage API,
 cutoff 95%, 60 s cache), skips team candidates only when that probe says exhausted (an
 unreadable probe routes to team anyway), launches the CLI worker with `CLAUDE_CONFIG_DIR`, and
-retries exactly once on private after a positively classified rate limit (HTTP 429), never in
-write mode. Every attempt is an `events.ndjson` record (`type: worker_attempt`, account, model,
+retries exactly once, on the role's next candidate (private Claude; Codex for `bulk_worker`), after
+a positively classified rate limit (HTTP 429), never in write mode. Every attempt is an
+`events.ndjson` record (`type: worker_attempt`, account, model,
 reason, exit, and the usage or token count the CLI reports). Native subagents never use team
 (they run under the session login). Manual use:
 `claude-worker -p "$(cat brief.md)"` (team first, private backup) or `claude-team` (forced).
@@ -42,9 +43,9 @@ reason, exit, and the usage or token count the CLI reports). Native subagents ne
 
 ## Windows and WSL
 
-The workspace is shared through the Windows-mounted project path. The Node launchers in
-`engine/adapters/` select the installed Windows Python 3.14 and `codex.cmd` on Windows, or
-`python3` and native `codex` inside WSL. The policy engine itself requires only the standard
+The workspace is shared through the Windows-mounted project path. The Node launcher
+`engine/adapters/claude_pretool_runner.js` selects the installed Windows Python 3.14 on Windows, or
+`python3` inside WSL. The policy engine itself requires only the standard
 library and runs on WSL's `python3`. Native WSL Codex is therefore a worker host, not a
 Windows-command compatibility shim.
 

@@ -182,3 +182,27 @@
   Live check: both IDs ran through `codex exec` with the dispatcher's arguments on this ChatGPT
   sign-in (CLI 0.177.4), and the account's model list offers both. The CLI header echoes the
   requested model, so this shows the account accepts the IDs, not which weights answered.
+
+- **2026-12-28**: four pins move by the user's decision; no effort, role order or account changes.
+  (1) `claude-frontier`, `claude-core` and `claude-core-team` go from `claude-opus-5-5` to
+  `claude-opus-5-6`, and with them the `multiagent/` session model and `~/.claude/agents/deep-reasoner.md`.
+  (2) `claude-mid`, `claude-mid-team` and the book driver's default go from `claude-sonnet-5-5` to
+  `claude-sonnet-5-6`. (3) `codex-fast` goes from `gpt-6.1-terra` to `gpt-6-luna`, so the Codex mid and
+  fast tiers are now different models (closes OPEN_ITEMS A7). (4) agy's native mid and fast tiers go
+  from Gemini Hydrogen to `gemini-helium-medium` and `gemini-helium-low`. The critic stays on Fable 5.2:
+  no published row measures review, and Anthropic still names it for demanding reasoning.
+  Evidence, Claude: the vendor announcement of 2026-12-21 (https://www.anthropic.com/claude-opus-5-6),
+  self-reported, each model at its highest reported effort. Prices are those of 5.5 ($4/$20 and $2/$10
+  per MTok). FrontierCode 2.0: Opus 57.6% vs 47.3%, Sonnet 52.1% vs 42.2%, Fable 5.2 50.2%.
+  Terminal-Bench 4.1: Opus 73.0% vs 69.2%; Sonnet 67.9% vs 68.8%, a slight loss, and Sonnet 5.6 costs
+  about 10% more than 5.5 at default effort in Claude Code. The `opus` and `sonnet` aliases had
+  already moved (first seen in local transcripts 2026-12-22 and 12-24, CLI 2.1.358 today), so only the
+  pins were behind. One dispatch each went through
+  the engine on the team login (Opus 5.6 implementer, Sonnet 5.6 verifier) and on Luna (runner).
+  Evidence, Luna: $0.10/$0.50 per MTok against Terra's $1/$5
+  (https://developers.openai.com/api/docs/models). One runner-shaped task (count a file's lines, list
+  its dated headings) with the dispatcher's arguments at low effort: Luna and Terra both correct,
+  10 s and 11 s, 3,563 and 3,509 tokens. One task shows that it works, not that it is as good.
+  Evidence, Helium: Google's announcement of 2026-12-18, which compares it favorably with Hydrogen and
+  recommends it for parallel subagents; `agy models` lists it here. No local benchmark was run for any
+  of the four.

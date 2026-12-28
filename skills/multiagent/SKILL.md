@@ -112,10 +112,10 @@ Backends are named `<family>-<tier>`. A tier is a routing role, not an effort le
 | Tier | Role | Claude | Codex | Native agy model | Team backend |
 |---|---|---|---|---|---|
 | ceiling | critic | Fable 5.2, high | Astra, medium | `gemini-4-carbon-high` | — |
-| frontier | conductor | Opus 5.5, high (session assertion) | Astra, medium | `gemini-4-neon-high` | — |
-| core | implementer | Opus 5.5, high | GPT-6.2 Sol, high | `gemini-4-neon-high` | `claude-core-team` |
-| mid | verifier | Sonnet 5.5, medium | GPT-6.1 Terra, medium | `gemini-4-hydrogen-medium` | `claude-mid-team` |
-| fast | bulk_worker, runner | Haiku 5.5, low | GPT-6.1 Terra, low | `gemini-4-hydrogen-low` | `claude-fast-team` |
+| frontier | conductor | Opus 5.6, high (session assertion) | Astra, medium | `gemini-4-neon-high` | — |
+| core | implementer | Opus 5.6, high | GPT-6.2 Sol, high | `gemini-4-neon-high` | `claude-core-team` |
+| mid | verifier | Sonnet 5.6, medium | GPT-6.1 Terra, medium | `gemini-helium-medium` | `claude-mid-team` |
+| fast | bulk_worker, runner | Haiku 5.5, low | GPT-6 Luna, low | `gemini-helium-low` | `claude-fast-team` |
 
 Native agy workflows read the exact IDs from `native_tiers.agy.models` in
 `multiagent/policy/backends.yaml`. Select the frontier model when starting an agy conductor
@@ -148,17 +148,18 @@ once, never in write mode. During a Codex outage, pass `--required-family claude
 not from the binding; the hook checks only that a compatible binding exists. Keep the frontmatter
 in sync, and never report the resolved backend as the model that ran unless the frontmatter says
 so. The table names model families; the exact IDs each backend runs are pinned in
-`policy/backends.yaml` (Codex today: `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`), and a
-conductor's own model is whatever its session runs. Moving a tier to a newer model is a routing
-decision with recorded evidence (`_shared/capability-profile.md`;
-`references/model-refresh-2026-09-27.md`), not something to infer from a vendor catalog.
+`policy/backends.yaml` (Codex today: `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`,
+`gpt-6-luna`), and a conductor's own model is whatever its session runs. Moving a tier to a newer
+model is a routing decision with recorded evidence (`_shared/capability-profile.md`), not something
+to infer from a vendor catalog.
 
 **Native spawns: choose the type and model by tier.** A `general-purpose` subagent with no
 `model` runs at the session's model on the session's login: private, unless the session was
-started with `claude-team` (see "Fan-outs" under Accounts). Use `Explore` or
-`runner` (Haiku, no edit tools) for lookups and searches; pass `model: "haiku"` for mechanical shards
-and `model: "sonnet"` for routine production; keep the session's model only for judgment-heavy
-work. On Codex, set `model` and `reasoning_effort` on `spawn_agent` (with `fork_turns: "none"`).
+started with `claude-team` (see "Fan-outs" under Accounts). For a broad search use `Explore` (no
+edit tools), which runs at the session's model (Opus in a Fable session), not Haiku; for a small
+answer out of a long file in a Fable session use `runner` (Haiku, read-only). Pass `model: "haiku"`
+for mechanical shards and `model: "sonnet"` for routine production; keep the session's model only
+for judgment-heavy work. On Codex, set `model` and `reasoning_effort` on `spawn_agent` (with `fork_turns: "none"`).
 
 ## Accounts
 
@@ -220,7 +221,8 @@ fixed per process:
 - `references/hosts.md`: Claude Code and Codex spawn limits, which hosts may conduct and how each
   is enforced, and what cannot land or execute (`--review-copy`). Read it when conducting from
   Codex, or when a reviewer must run tests.
-- `references/model-refresh-2026-09-27.md`: the model evidence behind the tier table.
+- `multiagent/_shared/capability-profile.md`: the dated evidence behind the tier table, newest
+  entry last (`references/model-refresh-2026-09-27.md` is the detail of one earlier entry).
 
 ## Approval and enforcement
 

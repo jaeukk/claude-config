@@ -51,7 +51,7 @@ class DriverTest(unittest.TestCase):
         self.assertEqual(outside[outside.index("--add-dir") + 1], str(self.tmp / "elsewhere"))
         self.assertNotIn("Bash", outside)  # the shell grant is a named allowlist, never bare
         self.assertIn("Bash(pdftoppm:*)", outside)
-        self.assertIn("BUILDER_ID: claude-sonnet-5-5", outside[outside.index("-p") + 1])
+        self.assertIn("BUILDER_ID: claude-sonnet-5-6", outside[outside.index("-p") + 1])
 
     def test_unanswered_questions_are_filed_after_the_build(self) -> None:
         driver = self.driver("books/B")

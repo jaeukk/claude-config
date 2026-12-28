@@ -61,7 +61,7 @@ parallel chapters. On rerun, a chapter is skipped when its `x.00` overview note 
 bytes and carries an `agent:` line. After each attempt the driver runs `record-attempt`, and after each built chapter
 `record-author`, an assertion (see `authorship.md`). The
 shell grant is a named allowlist, but nothing intercepts a write: containment is the brief, and the
-contract's `deviations` must say so. The model is the job's (default `claude-sonnet-5-5`).
+contract's `deviations` must say so. The model is the job's (default `claude-sonnet-5-6`).
 
 ## What a dispatched worker inherits
 

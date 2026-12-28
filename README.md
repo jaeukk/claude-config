@@ -74,14 +74,16 @@ receives a disposable copy of the selected files in its contract read scope.
 
 ## Subagents
 
-- **`note`** — Obsidian note specialist (Zettelkasten, LaTeX, template-driven).
-- **`paper-reviewer`** — summarizes a single paper from the local Zotero library into a structured
-  Markdown review (algorithm / methods / results).
-- **`book-summarizer`** — digests a chaptered book or textbook from Zotero (or a PDF) into
-  per-chapter Obsidian notes with LaTeX, figures, and wikilinks.
+- **`deep-reasoner`** — the hardest judgment calls (Opus 5.6, maximum effort): returns an analysis and a
+  plan, not bulk code.
+- **`runner`** — read-only Haiku: gets a small answer out of a long file in a Fable session.
+- **`session-finder`** — finds the task, folder and session of earlier work, and the command to resume it.
+- **`sim-tracker`** — runs the simulation status poll and relays its report.
+- **`cv-publication-updater`** — syncs the CV's publication list with Zotero.
+- **`innocore-publication-updater`** — monthly update of the InnoCORE publication spreadsheet.
 
-All of them resolve Zotero/Obsidian paths via the `zotero-obsidian-sync` skill rather than
-hardcoding a Windows user folder, so they stay portable across machines.
+The vault's own agents (`note`, `paper-reviewer`, `book-summarizer`, `handwritten-notes`,
+`owner-question-responder`) are in its `.claude/agents/` and load only there.
 
 ## Staying in sync
 

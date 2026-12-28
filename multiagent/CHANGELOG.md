@@ -21,6 +21,11 @@
   copy of `target_repo`, so the reviewer can run the tests; the original stays read-only.
 
 ### Changed
+- Model pins (2026-12-28, evidence in `_shared/capability-profile.md`): Claude frontier and core to
+  Opus 5.6, Claude mid and the book driver's default to Sonnet 5.6, Codex fast to GPT-6 Luna, agy mid
+  and fast to Gemini Helium. The critic stays on Fable 5.2.
+- SKILL.md: `Explore` is no longer described as a Haiku agent; it runs at the session's model, at most
+  Opus. README: a rate-limited team run is retried on the role's next candidate, not always on private.
 - `bulk_worker` redefined (design-basis D18): high-volume, low-judgment production, told apart
   from `runner` by what the output is for. Order is now `claude-fast-team`, `codex-fast`,
   `claude-fast`, so exhausted team quota goes to Codex before private Haiku.
@@ -46,6 +51,11 @@
     moved verbatim to `references/{workers,authorship,hosts}.md`, with a read-when index.
 
 ### Removed
+- `.mcp.json`, `engine/adapters/codex_mcp_runner.js` and their setting: they started `codex mcp-server`,
+  which Codex 0.180.0 no longer has, so the server failed to start in every session in `multiagent/`.
+  The engine uses `codex exec`. The hook still covers `mcp__codex__.*` tools.
+- OPEN_ITEMS A7 (Codex mid and fast now differ) and A13 (`dispatch.current_role` is set before the task
+  becomes active; SKILL step 4 and `docs/task-contract.md` step 3 say so since 2026-11-20).
 - The `claude-main` agent of the retired System A, and the "Operating Principles" section of `CLAUDE.md`/`AGENTS.md`
   with the `karpathy-guidelines` skill it pointed to.
 
