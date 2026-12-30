@@ -28,6 +28,9 @@ Everything else under `~/.claude` (credentials, `sessions/`, `projects/`, caches
 - **`caveman-skill`** — extreme brevity / code-first output.
 - **`organizer`** — read and reorganize files in the filesystem.
 - **`zotero-obsidian-sync`** — Zotero ↔ Obsidian conventions with per-machine vault-path resolution.
+- **`add-task`** — one command that writes a dated task line into the vault's monthly or yearly
+  note or a project's `ResearchPlan.md` (place, field order, unique ID, subtasks, a copy in today's
+  daily note), also from an email.
 - **`manuscript`** — writing and revising LaTeX papers: drafting from the research notes, figures
   and captions, references from Zotero, audits of a draft against the record, replies to
   referees and cover letters.
@@ -43,6 +46,7 @@ skill into another venue's directory: a copy drifts.
 | Skill | Claude Code | Codex | agy |
 |---|---|---|---|
 | `multiagent` | yes | yes | no (agy is not a conductor host) |
+| `add-task` | yes | no (tested in Claude Code only) | no (tested in Claude Code only) |
 | every other skill here | yes | yes | yes |
 | Orca's `orca-cli`, `orca-computer-use`, `orchestration` (installed in `~/.agents/skills`; this repo tracks only the links) | yes, linked | yes, read there directly | yes |
 

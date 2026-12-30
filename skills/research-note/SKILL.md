@@ -32,9 +32,9 @@ How it decides, in order: `--project` (vault folder or code-side folder name) â†
 
 Obsidian's Templater normally creates it from `90_Templates/ResearchNote.md`. When creating from the terminal, reproduce the template's output rather than inventing a layout:
 
-1. Confirm the file does not exist yet (another session may have created it minutes ago). Copy the head of the most recent note in the same folder: frontmatter through the end of the `# Objectives` dataviewjs block. If the folder is empty, render `90_Templates/ResearchNote.md` by hand: its frontmatter keys, `plan:` pointing at `<root>/ResearchPlan`, and the Objectives block with that plan path.
+1. Confirm the file does not exist yet (another session may have created it minutes ago). Copy the frontmatter and the button block of the most recent note in the same folder; if the folder is empty, render them by hand from `90_Templates/ResearchNote.md`, with `plan:` pointing at `<root>/ResearchPlan`. Always take the `# Objectives` dataviewjs block from the template, never from an earlier note, whose code may be old; set its `const plan` to the vault-relative `<root>/ResearchPlan.md`.
 2. Set `created:` and the H1 (`# YYYY-MM-DD -- Research Note`) to today's date, `last_modified:` to now, `previous_note:` to that note as a quoted wikilink (`"[[2026-10-21]]"`), or `""` for a project's first note. Keep `project:`, `plan:`, `preamble:` as they were.
-3. Add the empty sections in template order: `# Context`, `# Plan`, `# Notes`, `# Findings`, `# Next Steps`, `# References`.
+3. Add the empty sections in template order, each with its `%% â€¦ %%` hint line from the template: `# Context`, `# Plan`, `# Notes`, `# Findings`, `# Next Steps`, `# References`.
 
 The date is the note's identity. Never rename a note or change its `created:` or H1 date. Work done on a later day about an earlier day goes in the later day's note with a link back.
 
